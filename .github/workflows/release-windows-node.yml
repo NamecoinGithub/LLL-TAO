@@ -11,13 +11,9 @@ on:
         description: "Version string for the portable ZIP name"
         required: false
         default: ""
-      artifact_run_id:
-        description: "Run ID of a completed portable Windows ZIP build"
-        required: true
 
 jobs:
   build-windows-node:
-    if: ${{ inputs.artifact_run_id == '' }}
     name: Build nexus.exe portable ZIP
     runs-on: windows-latest
     permissions:
@@ -33,6 +29,14 @@ jobs:
         uses: actions/checkout@v5
         with:
           ref: ${{ inputs.ref || github.ref }}
+
+      - name: Check out preview smoke test
+        uses: actions/checkout@v5
+        with:
+          path: preview-validation
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
 
       - name: Set up MSYS2 MinGW64
         uses: msys2/setup-msys2@v2
@@ -69,7 +73,17 @@ jobs:
       - name: Package portable ZIP
         env:
           VERSION: ${{ inputs.version }}
-        run: scripts/package-windows-node-release.sh release/nexus.exe
+        run: |
+          scripts/package-windows-node-release.sh release/nexus.exe
+          git rev-parse HEAD > dist/SOURCE_COMMIT.txt
+
+      - name: Run TLS and platform support smoke on the extracted release executable
+        shell: pwsh
+        run: |
+          $archive = Get-ChildItem dist -Filter '*.zip'
+          Expand-Archive -Path $archive.FullName -DestinationPath package\candidate
+          $binary = Get-ChildItem package\candidate -Recurse -Filter nexus.exe
+          python preview-validation/tests/smoke/windows_tls_preview.py $binary.FullName
 
       - name: Upload portable ZIP
         uses: actions/upload-artifact@v4
@@ -78,29 +92,5 @@ jobs:
           path: |
             dist/nexus-node-windows-x86_64-*.zip
             dist/nexus-node-windows-x86_64-*.zip.sha256
+            dist/SOURCE_COMMIT.txt
           if-no-files-found: error
-
-  validate-windows-node:
-    name: Validate portable Windows TLS runtime
-    runs-on: windows-latest
-    permissions:
-      actions: read
-      contents: read
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - uses: actions/download-artifact@v4
-        with:
-          name: nexus-node-windows
-          path: package
-          run-id: ${{ inputs.artifact_run_id }}
-          github-token: ${{ github.token }}
-      - name: Run TLS and platform support smoke on the extracted release executable
-        run: |
-          $archive = Get-ChildItem package -Filter '*.zip'
-          Expand-Archive -Path $archive.FullName -DestinationPath package\candidate
-          $binary = Get-ChildItem package\candidate -Recurse -Filter nexus.exe
-          python tests/smoke/windows_tls_preview.py $binary.FullName
