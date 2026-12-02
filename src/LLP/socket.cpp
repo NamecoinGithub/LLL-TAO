@@ -540,6 +540,7 @@ namespace LLP
 
             /* Attempt to close the socket our side to clean up resources */
             closesocket(fd);
+            fd = INVALID_SOCKET;
 
             return false;
         }
@@ -1281,6 +1282,7 @@ namespace LLP
     /* Determines if socket is using SSL encryption. */
     bool Socket::IsSSL() const
     {
+        RECURSIVE(SOCKET_MUTEX);
         if(pSSL != nullptr)
             return SSL_is_init_finished(pSSL);
 
