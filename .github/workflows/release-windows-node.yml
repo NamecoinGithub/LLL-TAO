@@ -11,9 +11,13 @@ on:
         description: "Version string for the portable ZIP name"
         required: false
         default: ""
+      artifact_run_id:
+        description: "Run ID of a completed portable Windows ZIP build"
+        required: true
 
 jobs:
   build-windows-node:
+    if: ${{ inputs.artifact_run_id == '' }}
     name: Build nexus.exe portable ZIP
     runs-on: windows-latest
     permissions:
@@ -75,3 +79,28 @@ jobs:
             dist/nexus-node-windows-x86_64-*.zip
             dist/nexus-node-windows-x86_64-*.zip.sha256
           if-no-files-found: error
+
+  validate-windows-node:
+    name: Validate portable Windows TLS runtime
+    runs-on: windows-latest
+    permissions:
+      actions: read
+      contents: read
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: nexus-node-windows
+          path: package
+          run-id: ${{ inputs.artifact_run_id }}
+          github-token: ${{ github.token }}
+      - name: Run TLS and platform support smoke on the extracted release executable
+        run: |
+          $archive = Get-ChildItem package -Filter '*.zip'
+          Expand-Archive -Path $archive.FullName -DestinationPath package\candidate
+          $binary = Get-ChildItem package\candidate -Recurse -Filter nexus.exe
+          python tests/smoke/windows_tls_preview.py $binary.FullName
