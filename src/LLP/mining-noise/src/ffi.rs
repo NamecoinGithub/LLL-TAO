@@ -6,6 +6,9 @@ use crate::{
 };
 use std::ffi::{c_char, CStr};
 use std::path::Path;
+use zeroize::Zeroizing;
+
+type Identity = Zeroizing<[u8; KEY_BYTES]>;
 
 const ARGUMENT: i32 = -1;
 
@@ -82,6 +85,50 @@ pub unsafe extern "C" fn nexus_mining_noise_free(noise: *mut MiningNoise) {
     if !noise.is_null() {
         drop(unsafe { Box::from_raw(noise) });
     }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nexus_mining_noise_load_identity(
+    key_file: *const c_char,
+    out: *mut *mut Identity,
+) -> i32 {
+    if out.is_null() {
+        return ARGUMENT;
+    }
+    unsafe { out.write(std::ptr::null_mut()) };
+    let Some(path) = (unsafe { path(key_file) }) else {
+        return ARGUMENT;
+    };
+    match load_or_create_server_key(path) {
+        Ok(key) => {
+            unsafe { out.write(Box::into_raw(Box::new(key))) };
+            0
+        }
+        Err(err) => status(err),
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nexus_mining_noise_free_identity(identity: *mut Identity) {
+    if !identity.is_null() {
+        drop(unsafe { Box::from_raw(identity) });
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nexus_mining_noise_responder(
+    value: u8,
+    identity: *const Identity,
+    out: *mut *mut MiningNoise,
+) -> i32 {
+    if out.is_null() {
+        return ARGUMENT;
+    }
+    unsafe { out.write(std::ptr::null_mut()) };
+    let (Some(lane), Some(key)) = (lane(value), unsafe { identity.as_ref() }) else {
+        return ARGUMENT;
+    };
+    unsafe { create(out, MiningNoise::server(lane, key)) }
 }
 
 unsafe fn copy<const N: usize>(result: Result<[u8; N], Error>, out: *mut [u8; N]) -> i32 {

@@ -80,7 +80,7 @@ namespace LLP
         }
 
         /* Handle Reading Packet Data. */
-        if(IsSSL())
+        if(HasBufferedTransport())
             nAvailable = std::max<int32_t>(nAvailable, 1);
         if(INCOMING.Header() && nAvailable > 0 && !INCOMING.IsNull() && INCOMING.DATA.size() < INCOMING.LENGTH)
         {

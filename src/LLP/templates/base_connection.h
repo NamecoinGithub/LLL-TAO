@@ -67,7 +67,7 @@ namespace LLP
             if(vField.size() == nLength)
                 return true;
 
-            if(IsSSL())
+            if(HasBufferedTransport())
                 nAvailable = std::max<int32_t>(nAvailable, 1);
             if(nAvailable <= 0)
                 return false;

@@ -22,6 +22,7 @@ ________________________________________________________________________________
 #include <cstdint>
 #include <mutex>
 #include <atomic>
+#include <memory>
 
 
 typedef struct ssl_st SSL;
@@ -29,6 +30,7 @@ typedef struct ssl_ctx_st SSL_CTX;
 
 namespace LLP
 {
+    class MiningNoiseSocket;
 
     /** Max send buffer size. **/
     const uint64_t MAX_SEND_BUFFER = 17 * 1024 * 1024; //17MB max send buffer
@@ -50,6 +52,10 @@ namespace LLP
 
         /* SSL object */
         SSL* pSSL;
+        std::shared_ptr<MiningNoiseSocket> miningNoise;
+
+        int32_t ReadNoise(void* data, size_t size);
+        int32_t WriteWire(const std::vector<uint8_t>& data, size_t size);
 
     protected:
 
@@ -184,8 +190,15 @@ namespace LLP
          **/
         int32_t Available() const;
 
-        /** OpenSSL may retain complete or partial records after the fd drains. **/
-        bool TLSBuffered() const;
+        /** A secure transport may retain readable bytes after the fd drains. **/
+        bool ReadBuffered() const;
+        bool HasBufferedTransport() const;
+
+        bool EnableMiningNoise(bool stateless);
+        enum class NoiseReadiness { Ready, Waiting, ReplySent, Failed };
+        NoiseReadiness AdvanceMiningNoise();
+        enum class NoiseHealth { Healthy, TimedOut, Failed };
+        NoiseHealth MiningNoiseHealth() const;
 
         uint64_t ReceivedBytes() const { return nReceivedBytes.load(); }
         bool TLSReadWantsWrite() const { return fTLSReadWantsWrite.load(); }

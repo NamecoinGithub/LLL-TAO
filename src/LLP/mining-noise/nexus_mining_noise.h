@@ -9,6 +9,7 @@ extern "C" {
 #endif
 
 typedef struct NexusMiningNoise NexusMiningNoise;
+typedef struct NexusMiningNoiseIdentity NexusMiningNoiseIdentity;
 
 enum {
     NEXUS_NOISE_LEGACY = 1,
@@ -32,6 +33,10 @@ enum {
 int32_t nexus_mining_noise_client(uint8_t lane, NexusMiningNoise** out);
 int32_t nexus_mining_noise_server(uint8_t lane, const char* key_file, NexusMiningNoise** out);
 void nexus_mining_noise_free(NexusMiningNoise* noise);
+int32_t nexus_mining_noise_load_identity(const char* key_file, NexusMiningNoiseIdentity** out);
+void nexus_mining_noise_free_identity(NexusMiningNoiseIdentity* identity);
+int32_t nexus_mining_noise_responder(uint8_t lane, const NexusMiningNoiseIdentity* identity,
+                                    NexusMiningNoise** out);
 
 int32_t nexus_mining_noise_client_hello(NexusMiningNoise* noise, uint8_t* out);
 int32_t nexus_mining_noise_server_hello(NexusMiningNoise* noise, const uint8_t* hello, uint8_t* out);
