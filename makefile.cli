@@ -559,6 +559,7 @@ OBJS+=  build/LLC_base_uint.o \
 		build/LLP_lisp.o \
 		build/LLP_lookup.o \
 		build/LLP_manager.o \
+		build/LLP_mining_noise_socket.o \
 		build/LLP_network.o \
 		build/LLP_peer_tls.o \
 		build/LLP_permissions.o \
@@ -1227,8 +1228,40 @@ CXXFLAGS+= $(CXXWARNINGS)
 #OS Specific Targets and instructions
 all: nexus
 
+ifeq ($(MINING_NOISE),1)
+ifneq ($(32BIT),0)
+$(error MINING_NOISE=1 requires a native 64-bit Linux build)
+endif
+NOISE_DIR := src/LLP/mining-noise
+NOISE_LIB := $(NOISE_DIR)/target/release/libnexus_mining_noise.a
+NOISE_INPUTS := $(NOISE_DIR)/Cargo.toml $(NOISE_DIR)/Cargo.lock $(wildcard $(NOISE_DIR)/src/*.rs)
+CARGO ?= cargo
+
+$(NOISE_LIB): $(NOISE_INPUTS)
+	$(CARGO) build --locked --release --manifest-path $(NOISE_DIR)/Cargo.toml --target-dir $(NOISE_DIR)/target
+
+build/LLP_mining_noise_socket.o: CXXFLAGS += -DENABLE_MINING_NOISE
+build/LLP_mining_noise_socket.o: $(NOISE_DIR)/nexus_mining_noise.h
+
+.PHONY: test-mining-noise-socket
+test-mining-noise-socket: build/MiningNoiseSocketTest
+	./build/MiningNoiseSocketTest
+
+build/MiningNoiseSocketTest: tests/smoke/mining_noise_socket.cpp build/LLP_mining_noise_socket.o $(NOISE_LIB)
+	$(CXX) $(CXXFLAGS) -o $@ $^ -ldl -lpthread -lm
+endif
+
+.PHONY: check-mining-noise-build-mode
+check-mining-noise-build-mode:
+
+build/mining-noise-build-mode: check-mining-noise-build-mode
+	@printf '%s\n' '$(if $(NOISE_LIB),enabled,disabled)' | cmp -s - $@ || \
+		printf '%s\n' '$(if $(NOISE_LIB),enabled,disabled)' > $@
+
+build/LLP_mining_noise_socket.o: build/mining-noise-build-mode
+
 #build the final executable
-nexus: $(OBJS:obj/%=build/%)
+nexus: $(OBJS:obj/%=build/%) $(NOISE_LIB)
 	$(CXX) $(CXXFLAGS) -rdynamic -o $@ $(LIBPATHS) $^ $(LDFLAGS) $(LIBS)
 	@echo ' '
 	@echo Finished building nexus
@@ -1236,6 +1269,7 @@ nexus: $(OBJS:obj/%=build/%)
 
 clean:
 	-rm -f nexus
+	-rm -f build/MiningNoiseSocketTest build/mining-noise-build-mode
 	-rm -f build/*.o
 	-rm -f build/*.P
 	-rm -f src/build.h

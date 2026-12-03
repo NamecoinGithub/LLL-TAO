@@ -550,7 +550,7 @@ namespace LLP
                     /* Disconnect if the socket was disconnected by peer (need for Windows) */
                     if((POLLFDS.at(nIndex).revents & POLLHUP)
                        && CONNECTION->Available() == 0
-                       && !CONNECTION->TLSBuffered())
+                       && !CONNECTION->ReadBuffered())
                     {
                         remove_connection_with_event(nIndex, DISCONNECT::PEER);
                         continue;
@@ -639,6 +639,23 @@ namespace LLP
                      * buffer overflow, partial-packet stall, EVENTS::GENERIC. */
                     if(check_connection_health(nIndex, CONNECTION))
                         continue;
+
+                    if constexpr (fMiningProtocol)
+                    {
+                        const auto noise = CONNECTION->AdvanceMiningNoise();
+                        if(noise == Socket::NoiseReadiness::Failed)
+                        {
+                            remove_connection_with_event(nIndex, DISCONNECT::ERRORS);
+                            continue;
+                        }
+                        if(noise == Socket::NoiseReadiness::Waiting)
+                            continue;
+                        if(noise == Socket::NoiseReadiness::ReplySent && CONNECTION->Buffered())
+                        {
+                            LOCK(FLUSH_CONDITION_MUTEX);
+                            FLUSH_CONDITION.notify_one();
+                        }
+                    }
 
                     /* Work on Reading a Packet. **/
                     CONNECTION->ReadPacket();
@@ -1098,6 +1115,22 @@ namespace LLP
     bool DataThread<ProtocolType>::check_connection_health(
         const uint32_t nIndex, std::shared_ptr<ProtocolType>& CONNECTION)
     {
+        if constexpr (std::is_same_v<ProtocolType, Miner> || std::is_same_v<ProtocolType, StatelessMinerConnection>)
+        {
+            if(const auto health = CONNECTION->MiningNoiseHealth(); health != Socket::NoiseHealth::Healthy)
+            {
+                if(health == Socket::NoiseHealth::TimedOut)
+                {
+                    debug::log(2, FUNCTION, "mining Noise handshake timed out for ",
+                        CONNECTION->GetAddress().ToString());
+                    remove_connection_with_event(nIndex, DISCONNECT::TIMEOUT);
+                }
+                else
+                    remove_connection_with_event(nIndex, DISCONNECT::ERRORS);
+                return true;
+            }
+        }
+
         /* Read-idle timeout.
          * Non-exempt connections use the DataThread TIMEOUT (server-configured).
          * Authenticated mining connections (IsTimeoutExempt == true) use the
@@ -1341,7 +1374,7 @@ namespace LLP
                     /* Handle peer disconnect. */
                     if((vEvents[i].events & EPOLLHUP)
                        && CONNECTION->Available() == 0
-                       && !CONNECTION->TLSBuffered())
+                       && !CONNECTION->ReadBuffered())
                     {
                         remove_connection_with_event(nIndex, DISCONNECT::PEER);
                         continue;
@@ -1376,6 +1409,15 @@ namespace LLP
                                 continue;
                             }
                         }
+
+                        const auto noise = CONNECTION->AdvanceMiningNoise();
+                        if(noise == Socket::NoiseReadiness::Failed)
+                        {
+                            remove_connection_with_event(nIndex, DISCONNECT::ERRORS);
+                            continue;
+                        }
+                        if(noise == Socket::NoiseReadiness::Waiting)
+                            continue;
 
                         /* Read available data into the packet assembler. */
                         const uint64_t nBytesBefore = CONNECTION->ReceivedBytes();
@@ -1424,7 +1466,7 @@ namespace LLP
                         }
 
                         if(CONNECTION->ReceivedBytes() != nBytesBefore
-                           && CONNECTION->TLSBuffered()
+                           && CONNECTION->ReadBuffered()
                            && !CONNECTION->TLSReadWantsWrite()
                            && setTLSReady.insert(CONNECTION.get()).second)
                             vTLSReady.emplace_back(nIndex, CONNECTION);

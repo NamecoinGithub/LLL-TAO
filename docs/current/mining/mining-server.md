@@ -449,9 +449,10 @@ This draft requires OpenSSL 1.1.1 or later; the Arch-specific OpenSSL 1.0
 linker configuration in `makefile.cli` is not compatible.
 
 For certificate-free solo mining, the separate
-[Noise transport foundation](../../../src/LLP/mining-noise/README.md) is not
-connected to the live listeners yet. It does not change `miningssl` or public
-P2P configuration.
+[Noise transport](../../../src/LLP/mining-noise/README.md) is available on an
+opt-in Linux node build. `miningnoise=1` replaces plaintext mining on the same
+ports, requires a Noise-capable miner, and cannot be combined with `miningssl`.
+It does not change public P2P configuration.
 
 ### Key Whitelisting
 

@@ -2,8 +2,15 @@
 
 This crate implements a certificate-free mining handshake and record codec using
 Snow's `Noise_NX_25519_ChaChaPoly_SHA256`. It exposes the same implementation to
-both `NODE5` and NexusMiner through `nexus_mining_noise.h`. It is not yet attached
-to the live mining sockets; it does not change listener or configuration defaults.
+both `NODE5` and NexusMiner through `nexus_mining_noise.h`.
+
+The node's experimental listener is available with a native 64-bit Linux
+build: `make -f makefile.cli MINING_NOISE=1` (Rust 1.88 or later). Set `mining=1`
+and `miningnoise=1` on a test node; both configured mining lanes then require
+Noise instead of plaintext. The node stores its identity under
+`mining-noise/identity.key` inside its network data directory. `miningssl` and
+`miningnoise` are mutually exclusive. There is no plaintext fallback. The
+live NexusMiner connection still needs the companion socket integration.
 
 The responder retains a dedicated mining identity. The initiator checks a
 miner-local pin scoped to the endpoint before sending any LLP data. An optional
@@ -21,11 +28,14 @@ manages independent directional keys and counters, so no per-record nonce is
 transmitted. Invalid records or failed authentication end the Noise session.
 
 Falcon authentication runs after transport establishment. A genesis hash is
-reward-routing data only and does not influence transport keys. The live
-integration must enforce handshake deadlines, bounded read/write queues, and no
-fallback on failure. Enable Noise by default for solo mining only after both
+reward-routing data only and does not influence transport keys. The node consumes
+fragments on the existing data thread, allows five seconds for the client hello,
+and queues encrypted output through the ordinary TCP send buffer. Enable Noise
+by default for solo mining only after both
 binaries can interoperate with real jobs, submissions, and reconnects. Keep
 operator-configured mining TLS, public Tritium P2P, and staking separate.
 
 Run the codec and identity tests with `cargo test --locked`. Build the static
 library for the companion C++ interoperability check with `cargo build --locked`.
+Run the node socket helper check from the repository root with
+`make -f makefile.cli MINING_NOISE=1 test-mining-noise-socket`.
