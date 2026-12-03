@@ -42,12 +42,23 @@ jobs:
       - name: Smoke build
         run: make -f makefile.cli -j2
 
+      - name: Package Linux Node executable
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          mkdir -p dist
+          tar -czf dist/nexus-node-linux-x86_64.tar.gz nexus
+          (cd dist && sha256sum nexus-node-linux-x86_64.tar.gz > nexus-node-linux-x86_64.tar.gz.sha256)
+          git rev-parse HEAD > dist/SOURCE_COMMIT.txt
+
       - name: Upload Linux Node executable
         if: github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v4
         with:
           name: nexus-node-linux-x86_64
-          path: nexus
+          path: |
+            dist/nexus-node-linux-x86_64.tar.gz
+            dist/nexus-node-linux-x86_64.tar.gz.sha256
+            dist/SOURCE_COMMIT.txt
           if-no-files-found: error
 
       - name: Unit-test build
