@@ -448,6 +448,11 @@ and underlying socket errors when troubleshooting.
 This draft requires OpenSSL 1.1.1 or later; the Arch-specific OpenSSL 1.0
 linker configuration in `makefile.cli` is not compatible.
 
+For certificate-free solo mining, the separate
+[Noise transport foundation](../../../src/LLP/mining-noise/README.md) is not
+connected to the live listeners yet. It does not change `miningssl` or public
+P2P configuration.
+
 ### Key Whitelisting
 
 Restrict mining to specific Falcon public keys:
