@@ -185,9 +185,10 @@ pub unsafe extern "C" fn nexus_mining_noise_client_pin(
         return ARGUMENT;
     };
     // On any pin or storage error the session never becomes usable.
-    let crate::State::AwaitingTrust(_, key) = noise.state else {
+    let crate::State::AwaitingTrust(_, key) = &noise.state else {
         return status(Error::State);
     };
+    let key = *key;
     match verify_or_pin_server(path, &key, unsafe { required.as_ref() }) {
         Ok(first) => noise
             .trust_server(&key)

@@ -1,5 +1,6 @@
 use crate::{dh, Error, KEY_BYTES};
 use snow::resolvers::CryptoResolver;
+use snow::types::Random;
 use std::fs::OpenOptions;
 use std::io::{self, Read, Write};
 use std::path::Path;
@@ -84,10 +85,8 @@ impl ServerIdentity {
     pub fn load_or_create(path: &Path) -> Result<Self, Error> {
         let (private, _) = load_or_create(path, || {
             let mut key = Zeroizing::new([0; KEY_BYTES]);
-            dh::MiningResolver
-                .resolve_rng()
-                .ok_or(Error::Crypto)?
-                .try_fill_bytes(key.as_mut())?;
+            let mut rng = dh::MiningResolver.resolve_rng().ok_or(Error::Crypto)?;
+            Random::try_fill_bytes(rng.as_mut(), key.as_mut())?;
             Ok(key)
         })?;
         let public = dh::public_key(&private);
