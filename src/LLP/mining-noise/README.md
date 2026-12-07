@@ -14,7 +14,9 @@ miner-local pin scoped to the endpoint before sending any LLP data. An optional
 independently verified public key can protect first contact; otherwise the first
 connection uses trust on first use (TOFU) and remains susceptible to active
 interception. A mismatch or storage error never replaces a key or enables the
-session. The caller must put its files in a private application directory.
+session. On Unix, the credential directory must support syncing: a pin is
+accepted only after its directory has been synced, even if another process
+created it. The caller must put its files in a private application directory.
 
 The prologue is the ASCII `Nexus Mining Noise v1` followed by a byte identifying
 legacy (`1`) or stateless (`2`) framing. The client and server send 32 and 96

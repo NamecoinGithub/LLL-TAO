@@ -38,8 +38,9 @@ pub struct EncryptedPacketSizes;
 impl EncryptedPacketSizes {
     pub const PREFIX: usize = 2;
     pub const TAG: usize = 16;
+    pub(crate) const OVERHEAD: usize = Self::PREFIX + Self::TAG;
     pub const MAX_PLAINTEXT: usize = 16 * 1024;
-    pub const MAX_RECORD: usize = Self::PREFIX + Self::MAX_PLAINTEXT + Self::TAG;
+    pub const MAX_RECORD: usize = Self::MAX_PLAINTEXT + Self::OVERHEAD;
     pub const CLIENT_HELLO: usize = 32;
     pub const SERVER_HELLO: usize = 96;
 
@@ -202,7 +203,7 @@ impl MiningNoise {
             self.state = State::Failed;
             return Err(Error::RecordSize);
         }
-        let payload = record.len() - Sizes::PREFIX - Sizes::TAG;
+        let payload = record.len() - Sizes::OVERHEAD;
         if plaintext.len() < payload {
             return Err(Error::RecordSize);
         }

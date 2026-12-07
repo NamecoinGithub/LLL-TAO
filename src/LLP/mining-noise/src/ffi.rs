@@ -218,6 +218,7 @@ unsafe fn transform(
     size: usize,
     out: *mut u8,
     capacity: usize,
+    output_bound: usize,
     operation: RecordOperation,
 ) -> i32 {
     let Some(noise) = (unsafe { noise.as_mut() }) else {
@@ -226,7 +227,7 @@ unsafe fn transform(
     if data.is_null() || out.is_null() || size > isize::MAX as usize {
         return ARGUMENT;
     }
-    let capacity = capacity.min(Sizes::MAX_RECORD);
+    let capacity = capacity.min(output_bound);
     let data = unsafe { std::slice::from_raw_parts(data, size) };
     unsafe { out.write_bytes(0, capacity) };
     let out = unsafe { std::slice::from_raw_parts_mut(out, capacity) };
@@ -243,7 +244,22 @@ pub unsafe extern "C" fn nexus_mining_noise_seal(
     out: *mut u8,
     capacity: usize,
 ) -> i32 {
-    unsafe { transform(noise, data, size, out, capacity, MiningNoise::seal) }
+    let output_bound = if (1..=Sizes::MAX_PLAINTEXT).contains(&size) {
+        size + Sizes::OVERHEAD
+    } else {
+        0
+    };
+    unsafe {
+        transform(
+            noise,
+            data,
+            size,
+            out,
+            capacity,
+            output_bound,
+            MiningNoise::seal,
+        )
+    }
 }
 
 #[no_mangle]
@@ -254,5 +270,69 @@ pub unsafe extern "C" fn nexus_mining_noise_open(
     out: *mut u8,
     capacity: usize,
 ) -> i32 {
-    unsafe { transform(noise, data, size, out, capacity, MiningNoise::open) }
+    let output_bound = if size <= Sizes::MAX_RECORD {
+        size.saturating_sub(Sizes::OVERHEAD)
+    } else {
+        0
+    };
+    unsafe {
+        transform(
+            noise,
+            data,
+            size,
+            out,
+            capacity,
+            output_bound,
+            MiningNoise::open,
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ffi_record_operations_leave_unused_output_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let identity = ServerIdentity::load_or_create(&dir.path().join("node.key")).unwrap();
+        let mut sender = MiningNoise::client(Lane::Legacy).unwrap();
+        let mut receiver = MiningNoise::server(Lane::Legacy, &identity).unwrap();
+        let client_hello = sender.client_hello().unwrap();
+        let server_hello = receiver.server_hello(&client_hello).unwrap();
+        let key = sender.client_finish(&server_hello).unwrap();
+        sender.trust_server(&key).unwrap();
+
+        let payload = b"LL";
+        let mut record = [0xa5; Sizes::MAX_RECORD];
+        let n = unsafe {
+            nexus_mining_noise_seal(
+                &mut sender,
+                payload.as_ptr(),
+                payload.len(),
+                record.as_mut_ptr(),
+                record.len(),
+            )
+        };
+        assert_eq!(n, (payload.len() + Sizes::OVERHEAD) as i32);
+        assert!(record[n as usize..].iter().all(|&byte| byte == 0xa5));
+
+        let mut plain = [0xa5; Sizes::MAX_PLAINTEXT];
+        let mut open = |plain: &mut [u8]| unsafe {
+            nexus_mining_noise_open(
+                &mut receiver,
+                record.as_ptr(),
+                n as usize,
+                plain.as_mut_ptr(),
+                plain.len(),
+            )
+        };
+        assert_eq!(open(&mut plain), payload.len() as i32);
+        assert_eq!(&plain[..payload.len()], payload);
+        assert!(plain[payload.len()..].iter().all(|&byte| byte == 0xa5));
+
+        assert_eq!(open(&mut plain), status(Error::Crypto));
+        assert_eq!(&plain[..payload.len()], &[0; 2]);
+        assert!(plain[payload.len()..].iter().all(|&byte| byte == 0xa5));
+    }
 }

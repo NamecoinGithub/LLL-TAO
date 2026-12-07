@@ -51,6 +51,7 @@ int32_t nexus_mining_noise_client_pin(NexusMiningNoise* noise, const char* pin_f
 
 // Fixed handshake and key buffers use the sizes above. Variable input/output
 // buffers must not overlap. The seal/open calls return a byte count on success.
+// Only the record-sized output prefix may be written; ignore output on error.
 int32_t nexus_mining_noise_record_size(const uint8_t* prefix);
 int32_t nexus_mining_noise_seal(NexusMiningNoise* noise, const uint8_t* data,
                                size_t size, uint8_t* out, size_t capacity);

@@ -37,37 +37,38 @@ fn load_or_create(
     path: &Path,
     create: impl FnOnce() -> Result<Zeroizing<[u8; KEY_BYTES]>, Error>,
 ) -> Result<(Zeroizing<[u8; KEY_BYTES]>, bool), Error> {
-    match read_key(path) {
-        Ok(bytes) => return Ok((bytes, false)),
-        Err(err) if err.kind() == io::ErrorKind::NotFound => (),
-        Err(_) => return Err(Error::Storage),
-    }
-
     let parent = path.parent().ok_or(Error::Storage)?;
     let parent = if parent.as_os_str().is_empty() {
         Path::new(".")
     } else {
         parent
     };
-    let bytes = create()?;
-    let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(|_| Error::Storage)?;
-    temp.write_all(bytes.as_ref()).map_err(|_| Error::Storage)?;
-    temp.as_file().sync_all().map_err(|_| Error::Storage)?;
+    let result = match read_key(path) {
+        Ok(bytes) => (bytes, false),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            let bytes = create()?;
+            let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(|_| Error::Storage)?;
+            temp.write_all(bytes.as_ref()).map_err(|_| Error::Storage)?;
+            temp.as_file().sync_all().map_err(|_| Error::Storage)?;
 
-    // A concurrent first use must see the winner, never replace it.
-    match temp.persist_noclobber(path) {
-        Ok(_) => {
-            #[cfg(unix)]
-            std::fs::File::open(parent)
-                .and_then(|dir| dir.sync_all())
-                .map_err(|_| Error::Storage)?;
-            Ok((bytes, true))
+            // A concurrent first use must see the winner, never replace it.
+            match temp.persist_noclobber(path) {
+                Ok(_) => (bytes, true),
+                Err(err) if err.error.kind() == io::ErrorKind::AlreadyExists => {
+                    (read_key(path).map_err(|_| Error::Storage)?, false)
+                }
+                Err(_) => return Err(Error::Storage),
+            }
         }
-        Err(err) if err.error.kind() == io::ErrorKind::AlreadyExists => read_key(path)
-            .map(|key| (key, false))
-            .map_err(|_| Error::Storage),
-        Err(_) => Err(Error::Storage),
-    }
+        Err(_) => return Err(Error::Storage),
+    };
+
+    // Even a successfully read key may have just been published by another process.
+    #[cfg(unix)]
+    std::fs::File::open(parent)
+        .and_then(|dir| dir.sync_all())
+        .map_err(|_| Error::Storage)?;
+    Ok(result)
 }
 
 /// One listener-owned identity, loaded once and shared by its server sessions.
@@ -118,4 +119,28 @@ pub fn verify_or_pin_server(
         return Err(Error::IdentityMismatch);
     }
     Ok(first)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn concurrent_creation_keeps_the_published_pin() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("node.pin");
+        let winner = [1; KEY_BYTES];
+        let (pin, first) = load_or_create(&path, || {
+            let mut file = tempfile::NamedTempFile::new_in(dir.path()).unwrap();
+            file.write_all(&winner).unwrap();
+            file.as_file().sync_all().unwrap();
+            file.persist_noclobber(&path).unwrap();
+            Ok(Zeroizing::new([2; KEY_BYTES]))
+        })
+        .unwrap();
+
+        assert!(!first);
+        assert_eq!(*pin, winner);
+        assert_eq!(verify_or_pin_server(&path, &winner, None), Ok(false));
+    }
 }
