@@ -20,7 +20,9 @@ created it. The caller must put its files in a private application directory.
 
 The prologue is the ASCII `Nexus Mining Noise v1` followed by a byte identifying
 legacy (`1`) or stateless (`2`) framing. The client and server send 32 and 96
-bytes respectively, with no handshake payload. Transport records use a two-byte
+bytes respectively. The server sends a 32-byte ephemeral key, a 32-byte
+encrypted static key with its 16-byte tag, and a second 16-byte tag that
+authenticates the empty handshake payload. Transport records use a two-byte
 big-endian ciphertext length, followed by ciphertext and its 16-byte tag.
 Records carry 1-16,384 plaintext bytes; larger LLP frames span records. Noise
 manages independent directional keys and counters, so no per-record nonce is

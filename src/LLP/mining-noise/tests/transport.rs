@@ -14,6 +14,32 @@ fn handshake(lane: Lane, identity: &ServerIdentity) -> (MiningNoise, MiningNoise
 }
 
 #[test]
+fn nx_responder_requires_the_empty_payload_tag() {
+    let dir = tempfile::tempdir().unwrap();
+    let identity = ServerIdentity::load_or_create(&dir.path().join("node.key")).unwrap();
+
+    let exchange = || {
+        let mut client = MiningNoise::client(Lane::Legacy).unwrap();
+        let mut server = MiningNoise::server(Lane::Legacy, &identity).unwrap();
+        let reply = server
+            .server_hello(&client.client_hello().unwrap())
+            .unwrap();
+        assert_eq!(reply.len(), 96);
+        (client, reply)
+    };
+
+    let (mut client, reply) = exchange();
+    assert_eq!(client.client_finish(&reply), Ok(*identity.public_key()));
+
+    let (mut client, reply) = exchange();
+    assert_eq!(client.client_finish(&reply[..80]), Err(Error::RecordSize));
+
+    let (mut client, mut reply) = exchange();
+    reply[95] ^= 1;
+    assert_eq!(client.client_finish(&reply), Err(Error::Crypto));
+}
+
+#[test]
 fn persistent_identity_does_not_make_session_keys_shared() {
     let state = tempfile::tempdir().unwrap();
     let identity = state.path().join("mining.key");

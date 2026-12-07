@@ -41,8 +41,9 @@ impl EncryptedPacketSizes {
     pub(crate) const OVERHEAD: usize = Self::PREFIX + Self::TAG;
     pub const MAX_PLAINTEXT: usize = 16 * 1024;
     pub const MAX_RECORD: usize = Self::MAX_PLAINTEXT + Self::OVERHEAD;
-    pub const CLIENT_HELLO: usize = 32;
-    pub const SERVER_HELLO: usize = 96;
+    pub const CLIENT_HELLO: usize = KEY_BYTES;
+    // NX responder: ephemeral key, tagged static key, and tag for the empty payload.
+    pub const SERVER_HELLO: usize = 2 * KEY_BYTES + 2 * Self::TAG;
 
     pub fn record_size(prefix: [u8; Self::PREFIX]) -> Result<usize, Error> {
         let ciphertext = usize::from(u16::from_be_bytes(prefix));
