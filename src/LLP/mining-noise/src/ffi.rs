@@ -1,8 +1,8 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use crate::{
-    load_or_create_server_key, verify_or_pin_server, EncryptedPacketSizes as Sizes, Error, Lane,
-    MiningNoise, KEY_BYTES,
+    verify_or_pin_server, EncryptedPacketSizes as Sizes, Error, Lane, MiningNoise, ServerIdentity,
+    KEY_BYTES,
 };
 use std::ffi::{c_char, CStr};
 use std::path::Path;
@@ -61,20 +61,58 @@ pub unsafe extern "C" fn nexus_mining_noise_client(value: u8, out: *mut *mut Min
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn nexus_mining_noise_server(
-    value: u8,
+pub unsafe extern "C" fn nexus_mining_noise_identity_load(
     key_file: *const c_char,
+    out: *mut *mut ServerIdentity,
+) -> i32 {
+    if out.is_null() {
+        return ARGUMENT;
+    }
+    unsafe { out.write(std::ptr::null_mut()) };
+    let Some(path) = (unsafe { path(key_file) }) else {
+        return ARGUMENT;
+    };
+    match ServerIdentity::load_or_create(path) {
+        Ok(identity) => {
+            unsafe { out.write(Box::into_raw(Box::new(identity))) };
+            0
+        }
+        Err(err) => status(err),
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nexus_mining_noise_identity_public_key(
+    identity: *const ServerIdentity,
+    out: *mut [u8; KEY_BYTES],
+) -> i32 {
+    let (Some(identity), false) = (unsafe { identity.as_ref() }, out.is_null()) else {
+        return ARGUMENT;
+    };
+    unsafe { copy(Ok(*identity.public_key()), out) }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nexus_mining_noise_identity_free(identity: *mut ServerIdentity) {
+    if !identity.is_null() {
+        drop(unsafe { Box::from_raw(identity) });
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nexus_mining_noise_server_from_identity(
+    value: u8,
+    identity: *const ServerIdentity,
     out: *mut *mut MiningNoise,
 ) -> i32 {
     if out.is_null() {
         return ARGUMENT;
     }
     unsafe { out.write(std::ptr::null_mut()) };
-    let (Some(lane), Some(path)) = (lane(value), unsafe { path(key_file) }) else {
+    let (Some(lane), Some(identity)) = (lane(value), unsafe { identity.as_ref() }) else {
         return ARGUMENT;
     };
-    let session = load_or_create_server_key(path).and_then(|key| MiningNoise::server(lane, &key));
-    unsafe { create(out, session) }
+    unsafe { create(out, MiningNoise::server(lane, identity)) }
 }
 
 #[no_mangle]

@@ -4,8 +4,12 @@ This crate implements a certificate-free mining handshake and record codec using
 Snow's `Noise_NX_25519_ChaChaPoly_SHA256`. It exposes the same implementation to
 both `NODE5` and NexusMiner through `nexus_mining_noise.h`. It is not yet attached
 to the live mining sockets; it does not change listener or configuration defaults.
+See the [TLS and Noise mining guide](../../../docs/current/mining/encrypted-mining-transports.md)
+for requirements, lab setup, and socket integration steps.
 
-The responder retains a dedicated mining identity. The initiator checks a
+The responder loads a dedicated mining identity once with
+`nexus_mining_noise_identity_load` and creates each connection with
+`nexus_mining_noise_server_from_identity`. The initiator checks a
 miner-local pin scoped to the endpoint before sending any LLP data. An optional
 independently verified public key can protect first contact; otherwise the first
 connection uses trust on first use (TOFU) and remains susceptible to active
@@ -19,6 +23,8 @@ big-endian ciphertext length, followed by ciphertext and its 16-byte tag.
 Records carry 1-16,384 plaintext bytes; larger LLP frames span records. Noise
 manages independent directional keys and counters, so no per-record nonce is
 transmitted. Invalid records or failed authentication end the Noise session.
+The X25519 provider rejects all-zero shared secrets before Snow can use them
+and zeroizes the private keys it stores when the handshake is dropped.
 
 Falcon authentication runs after transport establishment. A genesis hash is
 reward-routing data only and does not influence transport keys. The live

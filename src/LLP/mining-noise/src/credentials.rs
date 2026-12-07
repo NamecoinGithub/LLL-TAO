@@ -1,4 +1,5 @@
-use crate::{Error, MiningNoise, KEY_BYTES};
+use crate::{dh, Error, KEY_BYTES};
+use snow::resolvers::CryptoResolver;
 use std::fs::OpenOptions;
 use std::io::{self, Read, Write};
 use std::path::Path;
@@ -42,10 +43,12 @@ fn load_or_create(
         Err(_) => return Err(Error::Storage),
     }
 
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .ok_or(Error::Storage)?;
+    let parent = path.parent().ok_or(Error::Storage)?;
+    let parent = if parent.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        parent
+    };
     let bytes = create()?;
     let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(|_| Error::Storage)?;
     temp.write_all(bytes.as_ref()).map_err(|_| Error::Storage)?;
@@ -67,19 +70,36 @@ fn load_or_create(
     }
 }
 
-/// The caller supplies a file within its private data directory (including
-/// private inherited ACLs on Windows). Existing unreadable keys are not replaced.
-pub fn load_or_create_server_key(path: &Path) -> Result<Zeroizing<[u8; KEY_BYTES]>, Error> {
-    let (key, _) = load_or_create(path, || {
-        let generated = MiningNoise::generate_server_key()?;
-        let mut key = Zeroizing::new([0; KEY_BYTES]);
-        if generated.len() != KEY_BYTES {
-            return Err(Error::Crypto);
-        }
-        key.copy_from_slice(generated.as_slice());
-        Ok(key)
-    })?;
-    Ok(key)
+/// One listener-owned identity, loaded once and shared by its server sessions.
+pub struct ServerIdentity {
+    private: Zeroizing<[u8; KEY_BYTES]>,
+    public: [u8; KEY_BYTES],
+}
+
+impl ServerIdentity {
+    /// Load at listener startup, before accepting connections. Use a private
+    /// data directory (including private inherited ACLs on Windows).
+    /// Existing unreadable keys are not replaced.
+    pub fn load_or_create(path: &Path) -> Result<Self, Error> {
+        let (private, _) = load_or_create(path, || {
+            let mut key = Zeroizing::new([0; KEY_BYTES]);
+            dh::MiningResolver
+                .resolve_rng()
+                .ok_or(Error::Crypto)?
+                .try_fill_bytes(key.as_mut())?;
+            Ok(key)
+        })?;
+        let public = dh::public_key(&private);
+        Ok(Self { private, public })
+    }
+
+    pub fn public_key(&self) -> &[u8; KEY_BYTES] {
+        &self.public
+    }
+
+    pub(crate) fn private_key(&self) -> &[u8; KEY_BYTES] {
+        &self.private
+    }
 }
 
 /// `path` is an endpoint-scoped pin in the miner's private data directory.

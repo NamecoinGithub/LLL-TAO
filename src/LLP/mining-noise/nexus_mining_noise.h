@@ -9,6 +9,7 @@ extern "C" {
 #endif
 
 typedef struct NexusMiningNoise NexusMiningNoise;
+typedef struct NexusMiningNoiseIdentity NexusMiningNoiseIdentity;
 
 enum {
     NEXUS_NOISE_LEGACY = 1,
@@ -28,9 +29,16 @@ enum {
 };
 
 // Paths are UTF-8 filenames in an existing private data directory.
+// Load once at startup and free after all calls using the identity return.
+// Sessions do not borrow the identity. The public key call returns 32 bytes on success.
+int32_t nexus_mining_noise_identity_load(const char* key_file, NexusMiningNoiseIdentity** out);
+int32_t nexus_mining_noise_identity_public_key(const NexusMiningNoiseIdentity* identity, uint8_t* out);
+void nexus_mining_noise_identity_free(NexusMiningNoiseIdentity* identity);
+
 // Sessions are single-owner: serialize access and free each successful result.
 int32_t nexus_mining_noise_client(uint8_t lane, NexusMiningNoise** out);
-int32_t nexus_mining_noise_server(uint8_t lane, const char* key_file, NexusMiningNoise** out);
+int32_t nexus_mining_noise_server_from_identity(uint8_t lane, const NexusMiningNoiseIdentity* identity,
+                                                NexusMiningNoise** out);
 void nexus_mining_noise_free(NexusMiningNoise* noise);
 
 int32_t nexus_mining_noise_client_hello(NexusMiningNoise* noise, uint8_t* out);

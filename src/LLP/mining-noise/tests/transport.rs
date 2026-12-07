@@ -1,12 +1,12 @@
 use nexus_mining_noise::{
-    load_or_create_server_key, verify_or_pin_server, EncryptedPacketSizes as Sizes, Error, Lane,
-    MiningNoise, KEY_BYTES,
+    verify_or_pin_server, EncryptedPacketSizes as Sizes, Error, Lane, MiningNoise, ServerIdentity,
+    KEY_BYTES,
 };
 use std::fs;
 
-fn handshake(lane: Lane, key: &[u8; KEY_BYTES]) -> (MiningNoise, MiningNoise, [u8; KEY_BYTES]) {
+fn handshake(lane: Lane, identity: &ServerIdentity) -> (MiningNoise, MiningNoise, [u8; KEY_BYTES]) {
     let mut client = MiningNoise::client(lane).unwrap();
-    let mut server = MiningNoise::server(lane, key).unwrap();
+    let mut server = MiningNoise::server(lane, identity).unwrap();
     let hello = client.client_hello().unwrap();
     let reply = server.server_hello(&hello).unwrap();
     let peer = client.client_finish(&reply).unwrap();
@@ -18,12 +18,13 @@ fn persistent_identity_does_not_make_session_keys_shared() {
     let state = tempfile::tempdir().unwrap();
     let identity = state.path().join("mining.key");
     let pin = state.path().join("node.pin");
-    let first_key = load_or_create_server_key(&identity).unwrap();
-    let after_restart = load_or_create_server_key(&identity).unwrap();
-    assert_eq!(&*first_key, &*after_restart);
+    let first_key = ServerIdentity::load_or_create(&identity).unwrap();
+    let after_restart = ServerIdentity::load_or_create(&identity).unwrap();
+    assert_eq!(first_key.public_key(), after_restart.public_key());
 
     let (mut client, mut server, peer) = handshake(Lane::Legacy, &first_key);
     let (mut second, mut second_server, second_peer) = handshake(Lane::Legacy, &after_restart);
+    assert_eq!(&peer, first_key.public_key());
     assert_eq!(peer, second_peer);
     let mut record = [0; Sizes::MAX_RECORD];
     let same_genesis = [0xa1; 32];
@@ -65,8 +66,8 @@ fn pin_mismatch_and_unreadable_identity_are_not_overwritten() {
     let state = tempfile::tempdir().unwrap();
     let identity = state.path().join("mining.key");
     let pin = state.path().join("node.pin");
-    let key = load_or_create_server_key(&identity).unwrap();
-    let replacement = load_or_create_server_key(&state.path().join("other.key")).unwrap();
+    let key = ServerIdentity::load_or_create(&identity).unwrap();
+    let replacement = ServerIdentity::load_or_create(&state.path().join("other.key")).unwrap();
     let (_, _, peer) = handshake(Lane::Stateless, &key);
     let (mut client, _, other) = handshake(Lane::Stateless, &replacement);
     assert_eq!(
@@ -84,14 +85,17 @@ fn pin_mismatch_and_unreadable_identity_are_not_overwritten() {
     assert_eq!(client.trust_server(&other), Err(Error::State));
 
     fs::write(&identity, b"broken").unwrap();
-    assert_eq!(load_or_create_server_key(&identity), Err(Error::Storage));
+    assert!(matches!(
+        ServerIdentity::load_or_create(&identity),
+        Err(Error::Storage)
+    ));
     assert_eq!(fs::read(&identity).unwrap(), b"broken");
 }
 
 #[test]
 fn tampering_replays_and_cross_lane_handshakes_are_rejected() {
     let dir = tempfile::tempdir().unwrap();
-    let key = load_or_create_server_key(&dir.path().join("node.key")).unwrap();
+    let key = ServerIdentity::load_or_create(&dir.path().join("node.key")).unwrap();
     let mut client = MiningNoise::client(Lane::Legacy).unwrap();
     let mut server = MiningNoise::server(Lane::Stateless, &key).unwrap();
     let reply = server

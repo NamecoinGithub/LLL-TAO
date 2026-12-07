@@ -1,10 +1,10 @@
 mod credentials;
+mod dh;
 mod ffi;
 
-pub use credentials::{load_or_create_server_key, verify_or_pin_server};
+pub use credentials::{verify_or_pin_server, ServerIdentity};
 use snow::{Builder, HandshakeState, TransportState};
 use subtle::ConstantTimeEq;
-use zeroize::Zeroizing;
 
 const PATTERN: &str = "Noise_NX_25519_ChaChaPoly_SHA256";
 const PROLOGUE: &[u8] = b"Nexus Mining Noise v1";
@@ -67,18 +67,12 @@ pub struct MiningNoise {
 }
 
 impl MiningNoise {
-    pub fn generate_server_key() -> Result<Zeroizing<Vec<u8>>, Error> {
-        let params = PATTERN.parse().map_err(|_| Error::Crypto)?;
-        Ok(Zeroizing::new(
-            Builder::new(params).generate_keypair()?.private,
-        ))
-    }
-
     fn handshake(lane: Lane, key: Option<&[u8; KEY_BYTES]>) -> Result<HandshakeState, Error> {
         let mut prologue = PROLOGUE.to_vec();
         prologue.push(lane as u8);
         let params = PATTERN.parse().map_err(|_| Error::Crypto)?;
-        let builder = Builder::new(params).prologue(&prologue)?;
+        let builder =
+            Builder::with_resolver(params, Box::new(dh::MiningResolver)).prologue(&prologue)?;
         Ok(match key {
             Some(key) => builder.local_private_key(key)?.build_responder()?,
             None => builder.build_initiator()?,
@@ -91,9 +85,12 @@ impl MiningNoise {
         })
     }
 
-    pub fn server(lane: Lane, key: &[u8; KEY_BYTES]) -> Result<Self, Error> {
+    pub fn server(lane: Lane, identity: &ServerIdentity) -> Result<Self, Error> {
         Ok(Self {
-            state: State::ServerAwaitingClient(Self::handshake(lane, Some(key))?),
+            state: State::ServerAwaitingClient(Self::handshake(
+                lane,
+                Some(identity.private_key()),
+            )?),
         })
     }
 
