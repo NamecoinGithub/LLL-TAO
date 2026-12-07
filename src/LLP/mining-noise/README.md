@@ -10,13 +10,16 @@ for requirements, lab setup, and socket integration steps.
 The responder loads a dedicated mining identity once with
 `nexus_mining_noise_identity_load` and creates each connection with
 `nexus_mining_noise_server_from_identity`. The initiator checks a
-miner-local pin scoped to the endpoint before sending any LLP data. An optional
-independently verified public key can protect first contact; otherwise the first
-connection uses trust on first use (TOFU) and remains susceptible to active
-interception. A mismatch or storage error never replaces a key or enables the
-session. On Unix, the credential directory must support syncing: a pin is
-accepted only after its directory has been synced, even if another process
-created it. The caller must put its files in a private application directory.
+miner-local pin scoped to the endpoint before sending any LLP data. On Unix,
+the credential directory must support syncing: a pin is accepted only after
+its directory has been synced, even if another process created it. Without an
+independently verified public key, the first Unix connection uses trust on
+first use (TOFU) and remains susceptible to active interception. Windows
+requires an independently verified public key on every connection because a
+pin alone is not guaranteed to survive power loss. A mismatch or storage
+error never replaces a key or enables the session. Store credentials in a
+private application directory; an all-zero identity file is rejected and left
+untouched.
 
 The prologue is the ASCII `Nexus Mining Noise v1` followed by a byte identifying
 legacy (`1`) or stateless (`2`) framing. The client and server send 32 and 96

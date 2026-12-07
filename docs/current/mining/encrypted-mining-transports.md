@@ -3,7 +3,7 @@
 | Transport | Status | Server identity |
 | --- | --- | --- |
 | Native mining TLS | Configurable for isolated lab testing only. Stream handling and sustained mining are not validated for deployment. | A PEM certificate and matching private key; the miner verifies the certificate chain and server name or IP. Optional mutual TLS also verifies miner certificates. |
-| Mining Noise v1 | Library and interoperability harness only. There is no live Noise listener, port, or configuration switch in Core or NexusMiner. | A persistent X25519 mining key; the miner uses an independently verified public key or a first-use pin. No certificates. |
+| Mining Noise v1 | Library and interoperability harness only. There is no live Noise listener, port, or configuration switch in Core or NexusMiner. | A persistent X25519 mining key. A verified public key is mandatory on Windows; Unix also supports first-use pinning. No certificates. |
 
 For remote mining today, use a trusted VPN or other authenticated encrypted
 tunnel and restrict the mining listener to the trusted network. Do not expose
@@ -113,15 +113,17 @@ LLL-TAO checkout.
    identity securely. Use `nexus_mining_noise_identity_public_key` to
    distribute only the 32-byte public key over a separate authenticated
    channel. File removal or replacement does not affect the running
-   listener, but a missing file at next startup creates a new identity.
+   listener. At the next startup, a missing file creates a new identity;
+   an all-zero file is rejected and left untouched.
 2. **Per connection:** Create a fresh `nexus_mining_noise_server_from_identity`
    session and matching client in the same lane. After the handshake, call
    `nexus_mining_noise_client_pin` with an endpoint-specific pin path in the
-   miner's private data directory. Pass the independently verified public
-   key when possible. Without that key, trust on first use cannot prevent
-   active interception on the first connection. Do not automatically clear
-   a mismatched pin; verify a deliberate key rotation out of band before
-   provisioning the new pin.
+   miner's private data directory. On Windows, pass the independently verified
+   public key on every connection, even if the pin already exists: a power
+   loss can erase a newly stored pin. On Unix, passing that key is recommended;
+   otherwise trust on first use cannot prevent active interception on the first
+   connection. Do not automatically clear a mismatched pin; verify a deliberate
+   key rotation out of band before provisioning the new pin.
 3. **Socket handling:** Finish peer verification before sending any LLP
    traffic, then run normal Falcon authentication inside the tunnel. Handle
    partial reads and writes, bound handshake deadlines and I/O queues, and

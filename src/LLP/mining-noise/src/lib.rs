@@ -151,8 +151,10 @@ impl MiningNoise {
         Ok(identity)
     }
 
-    /// Call with the previously trusted key, or after the caller has recorded
-    /// a first-use pin. Receiving a server key alone never enables application data.
+    /// Call with an independently verified key or, where supported, the key
+    /// accepted by [`verify_or_pin_server`]. Windows requires independent
+    /// verification even with a saved pin. Receiving a server key alone
+    /// never enables application data.
     pub fn trust_server(&mut self, expected: &[u8; KEY_BYTES]) -> Result<(), Error> {
         let State::AwaitingTrust(transport, identity) =
             std::mem::replace(&mut self.state, State::Failed)

@@ -45,7 +45,8 @@ void nexus_mining_noise_free(NexusMiningNoise* noise);
 int32_t nexus_mining_noise_client_hello(NexusMiningNoise* noise, uint8_t* out);
 int32_t nexus_mining_noise_server_hello(NexusMiningNoise* noise, const uint8_t* hello, uint8_t* out);
 int32_t nexus_mining_noise_client_finish(NexusMiningNoise* noise, const uint8_t* hello, uint8_t* peer_key);
-// Pass an independently verified key as required, or NULL to allow first-use pinning.
+// Pass an independently verified key as required (mandatory on Windows, even with a saved pin).
+// Where first-use pinning is allowed, pass NULL to use it. A missing required key returns NEXUS_NOISE_IDENTITY.
 // Returns 1 for a new pin, 0 for an existing pin, or a negative error.
 int32_t nexus_mining_noise_client_pin(NexusMiningNoise* noise, const char* pin_file,
                                      const uint8_t* required);

@@ -81,14 +81,20 @@ pub struct ServerIdentity {
 impl ServerIdentity {
     /// Load at listener startup, before accepting connections. Use a private
     /// data directory (including private inherited ACLs on Windows).
-    /// Existing unreadable keys are not replaced.
+    /// Existing unreadable or all-zero keys are not replaced.
     pub fn load_or_create(path: &Path) -> Result<Self, Error> {
         let (private, _) = load_or_create(path, || {
             let mut key = Zeroizing::new([0; KEY_BYTES]);
             let mut rng = dh::MiningResolver.resolve_rng().ok_or(Error::Crypto)?;
             Random::try_fill_bytes(rng.as_mut(), key.as_mut())?;
+            if bool::from(key.ct_eq(&[0; KEY_BYTES])) {
+                return Err(Error::Crypto);
+            }
             Ok(key)
         })?;
+        if bool::from(private.ct_eq(&[0; KEY_BYTES])) {
+            return Err(Error::Storage);
+        }
         let public = dh::public_key(&private);
         Ok(Self { private, public })
     }
@@ -104,14 +110,27 @@ impl ServerIdentity {
 
 /// `path` is an endpoint-scoped pin in the miner's private data directory.
 /// A supplied, independently verified key is checked before a pin can be made.
+/// On Windows this key is required on every connection, even with an existing pin.
 /// Returns true only on the first successful pin.
 pub fn verify_or_pin_server(
     path: &Path,
     received: &[u8; KEY_BYTES],
     required: Option<&[u8; KEY_BYTES]>,
 ) -> Result<bool, Error> {
-    if required.is_some_and(|key| !bool::from(key.ct_eq(received))) {
-        return Err(Error::IdentityMismatch);
+    // Pin publication on Windows is not guaranteed durable across power loss.
+    verify_or_pin(path, received, required, cfg!(windows))
+}
+
+fn verify_or_pin(
+    path: &Path,
+    received: &[u8; KEY_BYTES],
+    required: Option<&[u8; KEY_BYTES]>,
+    require_verified_key: bool,
+) -> Result<bool, Error> {
+    match required {
+        Some(key) if !bool::from(key.ct_eq(received)) => return Err(Error::IdentityMismatch),
+        None if require_verified_key => return Err(Error::IdentityMismatch),
+        _ => (),
     }
     let (pinned, first) = load_or_create(path, || Ok(Zeroizing::new(*received)))?;
     if !bool::from(pinned.ct_eq(received)) {
@@ -140,6 +159,47 @@ mod tests {
 
         assert!(!first);
         assert_eq!(*pin, winner);
-        assert_eq!(verify_or_pin_server(&path, &winner, None), Ok(false));
+        assert_eq!(
+            verify_or_pin_server(&path, &winner, Some(&winner)),
+            Ok(false)
+        );
+    }
+
+    #[test]
+    fn identity_rejects_a_zeroed_file_without_replacing_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("node.key");
+        ServerIdentity::load_or_create(&path).unwrap();
+        std::fs::write(&path, [0; KEY_BYTES]).unwrap();
+
+        assert!(matches!(
+            ServerIdentity::load_or_create(&path),
+            Err(Error::Storage)
+        ));
+        assert_eq!(std::fs::read(&path).unwrap(), [0; KEY_BYTES]);
+    }
+
+    #[test]
+    fn mandatory_verified_key_policy_rejects_unverified_peers_even_after_pin_loss() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("node.pin");
+        let key = [1; KEY_BYTES];
+        let replacement = [2; KEY_BYTES];
+        let verify = |received, required| verify_or_pin(&path, received, required, true);
+
+        assert_eq!(verify(&key, None), Err(Error::IdentityMismatch));
+        assert!(!path.exists());
+        assert_eq!(verify(&key, Some(&key)), Ok(true));
+        assert_eq!(verify(&key, None), Err(Error::IdentityMismatch));
+        assert_eq!(verify(&key, Some(&key)), Ok(false));
+
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(verify(&replacement, None), Err(Error::IdentityMismatch));
+        assert_eq!(
+            verify(&replacement, Some(&key)),
+            Err(Error::IdentityMismatch)
+        );
+        assert!(!path.exists());
+        assert_eq!(verify(&key, Some(&key)), Ok(true));
     }
 }

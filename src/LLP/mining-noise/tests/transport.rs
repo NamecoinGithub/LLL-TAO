@@ -55,9 +55,10 @@ fn persistent_identity_does_not_make_session_keys_shared() {
     let mut record = [0; Sizes::MAX_RECORD];
     let same_genesis = [0xa1; 32];
     assert_eq!(client.seal(&same_genesis, &mut record), Err(Error::State));
-    assert!(verify_or_pin_server(&pin, &peer, None).unwrap());
+    let required = cfg!(windows).then_some(first_key.public_key());
+    assert!(verify_or_pin_server(&pin, &peer, required).unwrap());
     client.trust_server(&peer).unwrap();
-    assert!(!verify_or_pin_server(&pin, &second_peer, None).unwrap());
+    assert!(!verify_or_pin_server(&pin, &second_peer, required).unwrap());
     second.trust_server(&peer).unwrap();
 
     let mut other_record = [0; Sizes::MAX_RECORD];
@@ -103,7 +104,7 @@ fn pin_mismatch_and_unreadable_identity_are_not_overwritten() {
     assert!(!pin.exists());
     assert!(verify_or_pin_server(&pin, &peer, Some(&peer)).unwrap());
     assert_eq!(
-        verify_or_pin_server(&pin, &other, None),
+        verify_or_pin_server(&pin, &other, Some(&other)),
         Err(Error::IdentityMismatch)
     );
     assert_eq!(fs::read(&pin).unwrap(), peer);
