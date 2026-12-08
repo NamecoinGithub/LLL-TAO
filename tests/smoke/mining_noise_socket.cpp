@@ -62,10 +62,12 @@ namespace
         std::vector<uint8_t> reply;
         CHECK(socket.ReceiveHello(pair.fds[1], reply) == 0);
         CHECK(socket.Pending());
+        CHECK(socket.PartialRecordBytes() == 0);
         for(size_t i = 0; i < hello.size(); ++i)
         {
             pair.Write(&hello[i], 1);
             CHECK(socket.ReceiveHello(pair.fds[1], reply) == (i + 1 == hello.size() ? 1 : 0));
+            CHECK(socket.PartialRecordBytes() == 0);
         }
 
         CHECK(!socket.Pending());
@@ -100,12 +102,16 @@ namespace
             pair.Write(&first[i], 1);
             CHECK(socket->Read(pair.fds[1], plaintext.data(), plaintext.size()) == 0);
             CHECK(socket->BufferedPlaintext() == 0);
+            CHECK(socket->PartialRecordBytes() == i + 1);
         }
+        CHECK(socket->Read(pair.fds[1], plaintext.data(), plaintext.size()) == 0);
+        CHECK(socket->PartialRecordBytes() == first.size() - 1);
         auto coalesced = second;
         coalesced.insert(coalesced.begin(), first.back());
         pair.Write(coalesced.data(), coalesced.size());
 
         CHECK(socket->Read(pair.fds[1], plaintext.data(), 1) == 1);
+        CHECK(socket->PartialRecordBytes() == 0);
         CHECK(socket->BufferedPlaintext() == 3);
         CHECK(socket->Read(pair.fds[1], plaintext.data() + 1, 3) == 3);
         CHECK(std::equal(plaintext.begin(), plaintext.end(), packet.begin()));

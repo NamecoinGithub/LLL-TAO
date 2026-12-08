@@ -59,6 +59,9 @@ namespace LLP
 
     protected:
 
+        /** Size charged to the send buffer (including Noise record overhead). **/
+        uint64_t WriteWireSize(size_t nBytes) const;
+
         /** Mutex to protect buffered data. **/
         mutable std::mutex ADDRESS_MUTEX;
 
@@ -199,6 +202,7 @@ namespace LLP
         NoiseReadiness AdvanceMiningNoise();
         enum class NoiseHealth { Healthy, TimedOut, Failed };
         NoiseHealth MiningNoiseHealth() const;
+        bool HasPartialMiningNoiseRecord() const;
 
         uint64_t ReceivedBytes() const { return nReceivedBytes.load(); }
         bool TLSReadWantsWrite() const { return fTLSReadWantsWrite.load(); }

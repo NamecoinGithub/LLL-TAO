@@ -12,6 +12,11 @@ Noise instead of plaintext. The node stores its identity under
 `miningnoise` are mutually exclusive. There is no plaintext fallback. The
 live NexusMiner connection still needs the companion socket integration.
 
+The node caps socket waits at 250 ms in Noise mode, even with a longer or
+indefinite `miningwait`, so it can check the five-second handshake deadline.
+After the handshake, incomplete records fall under the 30-second partial-packet
+watchdog; receiving more record bytes resets the stall timer.
+
 The responder retains a dedicated mining identity. The initiator checks a
 miner-local pin scoped to the endpoint before sending any LLP data. An optional
 independently verified public key can protect first contact; otherwise the first

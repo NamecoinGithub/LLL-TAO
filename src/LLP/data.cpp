@@ -103,6 +103,24 @@ namespace LLP
          *  MiningConstants::DEFAULT_MINING_POLL_TIMEOUT_MS. */
         static constexpr uint32_t DEFAULT_POLL_TIMEOUT_MS = 100;
 
+        static constexpr int32_t HEALTH_SWEEP_INTERVAL_MS = 250;
+
+        int32_t MiningPollTimeout()
+        {
+            const auto nWait = static_cast<int32_t>(config::GetArg("-miningwait", 1));
+            // A silent Noise handshake must not block the next health sweep.
+            if(config::GetBoolArg("-miningnoise", false) && (nWait < 0 || nWait > HEALTH_SWEEP_INTERVAL_MS))
+                return HEALTH_SWEEP_INTERVAL_MS;
+            return nWait;
+        }
+
+        template <class ProtocolType>
+        bool HasPartialInput(const ProtocolType& connection)
+        {
+            return connection.HasPartialPacket()
+                || (is_mining_data_thread_v<ProtocolType> && connection.HasPartialMiningNoiseRecord());
+        }
+
         /** Maximum time (milliseconds) a partial packet (header read but data
          *  incomplete) may remain stuck before the connection is killed.
          *  This catches the case where a miner sends a header + length but the
@@ -395,9 +413,9 @@ namespace LLP
         const int32_t nPollTimeout = []() -> int32_t
         {
             if constexpr (is_mining_data_thread_v<ProtocolType>)
-                return static_cast<int32_t>(config::GetArg("-miningwait", 1));
+                return MiningPollTimeout();
             else
-                return 100;
+                return DEFAULT_POLL_TIMEOUT_MS;
         }();
 
         /* This mirrors CONNECTIONS with pollfd settings for passing to poll methods.
@@ -569,11 +587,8 @@ namespace LLP
                      * authenticated sessions.  The scoped read-idle timeout (GetReadTimeout,
                      * default 600s) and partial-packet watchdog (30s) will catch genuinely
                      * dead connections instead. */
-                    const bool fHasPartialPacket =
-                        CONNECTION->HasPartialPacket();
-                    const bool fMiningConnection =
-                        std::is_same<ProtocolType, Miner>::value
-                        || std::is_same<ProtocolType, StatelessMinerConnection>::value;
+                    constexpr bool fMiningConnection = is_mining_data_thread_v<ProtocolType>;
+                    const bool fHasPartialPacket = HasPartialInput(*CONNECTION);
                     const bool fTimeoutExempt = CONNECTION->IsTimeoutExempt();
                     const uint32_t nPollEmptyTimeout =
                         fMiningConnection ? MINING_POLL_EMPTY_TIMEOUT_MS : nWait;
@@ -1190,14 +1205,11 @@ namespace LLP
         }
 
         /* PARTIAL-PACKET WATCHDOG
-         * If a partial packet (header read, data incomplete) has been stuck
-         * for longer than PARTIAL_PACKET_TIMEOUT_MS, disconnect.  This is
-         * NOT gated by IsTimeoutExempt() — even authenticated miners get
+         * If a partial packet or Noise record has been stuck for longer than
+         * PARTIAL_PACKET_TIMEOUT_MS, disconnect.  This is NOT gated by
+         * IsTimeoutExempt() — even authenticated miners get
          * disconnected if a frame is stuck mid-read. */
-        const bool fHasPartialPacket =
-            CONNECTION->HasPartialPacket();
-
-        if(fHasPartialPacket
+        if(HasPartialInput(*CONNECTION)
         && CONNECTION->Timeout(PARTIAL_PACKET_TIMEOUT_MS, Socket::READ))
         {
             debug::log(0, FUNCTION, "DataThread[", ID, "]: PARTIAL_STALL for ",
@@ -1248,13 +1260,7 @@ namespace LLP
          * (fallback path / non-Linux).  Overridable via -miningwait=<ms>.
          * This is the maximum latency between a miner sending data and the
          * DataThread processing it. */
-        const int32_t nMiningWaitMs = static_cast<int32_t>(
-            config::GetArg("-miningwait", 1));
-
-        /* Health sweep interval — how often we scan ALL connections for
-         * time-based conditions (timeouts, partial stalls, buffer overflow).
-         * 250ms balances responsiveness with CPU efficiency. */
-        constexpr uint32_t HEALTH_SWEEP_INTERVAL_MS = 250;
+        const int32_t nMiningWaitMs = MiningPollTimeout();
 
         /* Maximum epoll events per wait call.  If more fds are ready than
          * this, the excess will be returned on the next epoll_wait — no data
@@ -1396,12 +1402,9 @@ namespace LLP
                          * Mining connections get the generous 5s window. */
                         if(CONNECTION->Available() == 0)
                         {
-                            /* Only disconnect if this is a sustained empty-read and
-                             * the connection is not authenticated or has a partial packet. */
-                            const bool fHasPartialPacket =
-                                CONNECTION->HasPartialPacket();
-
-                            if(!fHasPartialPacket
+                            /* Only disconnect if the connection is unauthenticated,
+                             * has no partial input, and has stopped making progress. */
+                            if(!HasPartialInput(*CONNECTION)
                             && !CONNECTION->IsTimeoutExempt()
                             && CONNECTION->Timeout(MINING_POLL_EMPTY_TIMEOUT_MS, Socket::READ))
                             {

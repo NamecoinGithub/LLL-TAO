@@ -28,6 +28,7 @@ namespace LLP
         // I/O uses negative errno values for fatal errors and zero for incomplete input.
         virtual int ReceiveHello(int fd, std::vector<uint8_t>& reply) = 0;
         virtual size_t BufferedPlaintext() const = 0;
+        virtual size_t PartialRecordBytes() const = 0;
         virtual int Read(int fd, void* data, size_t size) = 0;
         virtual size_t WireSize(size_t plaintext) const = 0;
         virtual bool Seal(const uint8_t* data, size_t size, std::vector<uint8_t>& wire) = 0;

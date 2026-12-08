@@ -760,10 +760,17 @@ namespace LLP
         return NoiseHealth::Healthy;
     }
 
+    bool Socket::HasPartialMiningNoiseRecord() const
+    {
+        RECURSIVE(SOCKET_MUTEX);
+        return miningNoise && miningNoise->PartialRecordBytes() != 0;
+    }
+
     int32_t Socket::ReadNoise(void* data, size_t size)
     {
         if(miningNoise->Failed())
             return -1;
+        const size_t nPartialBefore = miningNoise->PartialRecordBytes();
         const int received = miningNoise->Read(fd, data, size);
         if(received < 0)
         {
@@ -773,10 +780,9 @@ namespace LLP
             return -1;
         }
         if(received > 0)
-        {
             nReceivedBytes.fetch_add(static_cast<uint64_t>(received));
+        if(received > 0 || miningNoise->PartialRecordBytes() > nPartialBefore)
             nLastRecv = runtime::timestamp(true);
-        }
         return received;
     }
 
@@ -936,6 +942,13 @@ namespace LLP
             nLastRecv = runtime::timestamp(true);
 
         return nRead;
+    }
+
+
+    uint64_t Socket::WriteWireSize(size_t nBytes) const
+    {
+        RECURSIVE(SOCKET_MUTEX);
+        return miningNoise ? miningNoise->WireSize(nBytes) : nBytes;
     }
 
 

@@ -198,7 +198,7 @@ namespace
             == static_cast<int>(batch.size()));
         connection.ReadPacket();
         REQUIRE(connection.PacketComplete());
-        REQUIRE(connection.TLSBuffered());
+        REQUIRE(connection.ReadBuffered());
         pollfd poller{fds[1], POLLIN, 0};
         REQUIRE(poll(&poller, 1, 0) == 0);
         connection.ResetPacket();

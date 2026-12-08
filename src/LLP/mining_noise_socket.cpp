@@ -63,6 +63,7 @@ namespace LLP
             }
 
             size_t BufferedPlaintext() const override { return plain.size() - plainOffset; }
+            size_t PartialRecordBytes() const override { return Pending() ? 0 : wireOffset; }
 
             int Read(int fd, void* data, size_t size) override
             {
