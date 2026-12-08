@@ -43,11 +43,12 @@ with tempfile.TemporaryDirectory(prefix="nexus-release-smoke-") as directory:
                 output.flush()
                 text = log.read_text(errors="replace")
                 noise_started = "Mining Noise enabled on the mining listeners" in text
-                if expected in text and (not noise or noise_started):
-                    print(f"Node startup reported {expected}" + (" with Noise enabled" if noise else ""))
-                    break
                 if child.poll() is not None:
                     raise RuntimeError(f"Node exited with {child.returncode}:\n{text}")
+                startup_complete = "Started up in " in text
+                if expected in text and startup_complete and (not noise or noise_started):
+                    print(f"Node startup reported {expected}" + (" with Noise enabled" if noise else ""))
+                    break
                 time.sleep(0.25)
             else:
                 raise RuntimeError(f"Node did not report {expected}:\n{text}")
