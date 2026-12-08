@@ -3,7 +3,7 @@
 | Transport | Status | Server identity |
 | --- | --- | --- |
 | Native mining TLS | Configurable for isolated lab testing only. Stream handling and sustained mining are not validated for deployment. | A PEM certificate and matching private key; the miner verifies the certificate chain and server name or IP. Optional mutual TLS also verifies miner certificates. |
-| Mining Noise v1 | Experimental, opt-in Core listener on native 64-bit Linux. The companion NexusMiner socket integration is still required for live mining. | A persistent X25519 mining key. A verified public key is mandatory on Windows; Unix also supports first-use pinning. No certificates. |
+| Mining Noise v1 | Experimental, opt-in node and NexusMiner transport on native 64-bit Linux. | A persistent X25519 mining key and miner-side first-use pinning. No certificates. |
 
 For remote mining today, use a trusted VPN or other authenticated encrypted
 tunnel and restrict the mining listener to the trusted network. Do not expose
@@ -83,67 +83,110 @@ CA's PEM bundle on the miner.
    the miner can submit work or run reliably. Set node `verbose=3` for TLS
    diagnostics.
 
-## Noise v1: build and exercise the staged tunnel
+## Noise v1: Linux solo-mining pilot
 
-**Requirements:** matching LLL-TAO and NexusMiner Noise branches, Rust and
-Cargo 1.88 or newer, and an existing private directory for each side's
-credential files. The standalone interoperability script needs Bash and a
-C++17 compiler on Linux or macOS. It does not require OpenSSL certificates,
-a running node, or mining hardware.
+Noise wraps the entire mining connection, including Falcon authentication,
+work and submissions. It does not encrypt P2P, API or staking traffic. The
+node and miner must both be Noise-enabled native 64-bit Linux builds. Current
+macOS and Windows binaries do not support this transport; use a trusted tunnel
+for remote connections on those platforms. Noise is experimental: one
+successful local block does not establish sustained or remote reliability.
 
-From a NexusMiner checkout with the companion Noise harness:
+### Build and test the node
+
+Install the normal [Linux build dependencies](../../build/build-linux.md)
+and Rust/Cargo 1.88 or newer. Rustup's current stable toolchain is recommended:
+distribution packages may be too old for `Cargo.lock`. After installing rustup,
+run `source "$HOME/.cargo/env"` and check `rustc --version` and
+`cargo --version`. From the LLL-TAO root:
 
 ```sh
-bash scripts/test-mining-noise.sh /absolute/path/to/LLL-TAO
+make -f makefile.cli -j"$(nproc)" MINING_NOISE=1 CARGO="$HOME/.cargo/bin/cargo +stable" nexus
+make -f makefile.cli MINING_NOISE=1 CARGO="$HOME/.cargo/bin/cargo +stable" test-mining-noise-socket
+"$HOME/.cargo/bin/cargo" +stable test --locked --manifest-path src/LLP/mining-noise/Cargo.toml
 ```
 
-This builds the Core static library with the locked dependencies and exercises
-both LLP lanes, peer verification, record exchange, fresh sessions using the same
-loaded identity, and rejection of a replacement key. It does not open mining
-sockets or exercise real jobs. Run the Rust tests separately with
-`cargo test --locked --manifest-path src/LLP/mining-noise/Cargo.toml` from the
-LLL-TAO checkout.
+The first command must finish with `Finished building nexus`; the Rust
+library alone is not the node executable. The socket helper and Rust tests
+exercise the transport but do not prove that the full node can mine. First
+builds download the locked Cargo dependencies. Do not delete `Cargo.lock` to
+work around an old Cargo version.
 
-### Experimental node listener and socket integration
+### Configure and verify
 
-For node-side testing on native 64-bit Linux, build with
-`make -f makefile.cli MINING_NOISE=1` and set `mining=1` and `miningnoise=1` in
-`nexus.conf`. Noise takes over both configured plaintext mining ports without
-a plaintext fallback and cannot be combined with `miningssl`. The node stores
-its identity at `mining-noise/identity.key` under its network data directory.
-See the [crate README](../../../src/LLP/mining-noise/README.md) for the node
-socket tests.
+1. On a synchronized Linux node with an unlocked mining session, add to its
+   existing `nexus.conf` and restart:
 
-1. **Node startup:** Call `nexus_mining_noise_identity_load` once with a
-   persistent key path in a private application directory. On Unix, the key
-   must belong to the node account and have no group or other permissions.
-   Restrict the directory and inherited ACLs on Windows. Back up the private
-   identity securely. Use `nexus_mining_noise_identity_public_key` to
-   distribute only the 32-byte public key over a separate authenticated
-   channel. File removal or replacement does not affect the running
-   listener. At the next startup, a missing file creates a new identity;
-   an all-zero seed or one that clamps to the same X25519 scalar is rejected
-   and left untouched.
-2. **Per connection:** Create a fresh `nexus_mining_noise_server_from_identity`
-   session and matching client in the same lane. After the handshake, call
-   `nexus_mining_noise_client_pin` with an endpoint-specific pin path in the
-   miner's private data directory. On Windows, pass the independently verified
-   public key on every connection, even if the pin already exists: a power
-   loss can erase a newly stored pin. On Unix, passing that key is recommended;
-   otherwise trust on first use cannot prevent active interception on the first
-   connection. Do not automatically clear a mismatched pin; verify a deliberate
-   key rotation out of band before provisioning the new pin.
-3. **Socket handling:** Finish peer verification before sending any LLP
-   traffic, then run normal Falcon authentication inside the tunnel. Handle
-   partial reads and writes, bound handshake deadlines and I/O queues, and
-   close on verification or record failures without falling back to
-   plaintext. Apply identity and pin changes to new handshakes only. Let
-   established connections continue with their existing traffic keys during
-   planned rotation; if compromise is suspected, explicitly disconnect the
-   affected sessions instead. Use the
-   [crate README and C ABI](../../../src/LLP/mining-noise/README.md) for
-   handshake sizes, record limits, and buffer and handle lifetimes.
-4. **Before deployment:** Validate both mining lanes with real jobs and
-   submissions, reconnects, sustained mining, and failure under backpressure.
-   This requires the companion miner's live socket integration; the
-   interoperability harness alone does not validate deployment.
+   ```ini
+   mining=1
+   miningnoise=1
+   ```
+
+   These settings require a full node. Noise replaces plaintext on **both**
+   ordinary mining listeners: legacy port 8323 and stateless port 9323 by
+   default. Older miners and non-Noise miners cannot connect. Do not combine
+   with `miningssl` or `miningsslrequired`. Restrict access to trusted miners.
+2. Use a matching Noise-enabled NexusMiner and the appropriate existing
+   genesis, Falcon keys and channel. In its `.config` file, set:
+
+   ```toml
+   [wallet]
+   ip = "127.0.0.1"
+   port = 9323
+
+   [noise]
+   enable = true
+
+   [tls]
+   enable_tls = false
+   ```
+
+   For JSON `.conf`, use `enable_noise: true`. Port 8323 selects legacy
+   framing, while 9323 selects stateless; both carry Prime and Hash. Noise
+   uses the regular mining port, not the dedicated TLS ports.
+3. Check node startup for `Mining Noise enabled on the mining listeners
+   (plaintext mining disabled)` and the miner for `[Noise] Mining transport
+   established`. The first-use key warning is expected on initial enrollment.
+   Then verify successful Falcon authentication, work arrival, and an accepted
+   submission. The establishment message alone proves only the handshake.
+   Quiet logs after establishment are normal; `nseqdiag=1` is an unrelated
+   sequence diagnostic, not a Noise traffic log.
+
+### Identity and failure handling
+
+The node stores its persistent private identity in
+`mining-noise/identity.key` under its network data directory; it must belong
+to the node account and have no group/other access. Protect and back up this
+file. The miner stores endpoint-specific pins under `$HOME/.nexusminer-noise`.
+The first connection uses trust on first use: a remote attacker can intercept
+it. On initial local enrollment, record the public key logged by a miner
+connecting over loopback on the node itself; compare that value over a trusted
+channel with the remote miner's first-use key. A VPN is recommended for remote
+testing. This verifies initial trust only when the node and local machine are
+themselves trusted.
+Never publish the node's private identity or Falcon private key.
+
+A changed identity causes the miner to reject the connection; do not blindly
+delete pins. Verify any deliberate rotation out of band before re-enrolling.
+Existing sessions are not reset by replacing an identity file; restart the
+node for new connections, and disconnect sessions if compromise is suspected.
+Both peers fail closed on handshake or record errors, without plaintext
+fallback. Node logs report handshake failures; a binary without Noise refuses
+`miningnoise=1`. Keep certificate TLS disabled while using Noise.
+
+### More tests and implementation details
+
+From a matching NexusMiner checkout, run
+`bash scripts/test-mining-noise.sh /absolute/path/to/LLL-TAO` for the
+cross-language codec and pin tests. For an isolated live loopback test of
+both binaries, stop any service using local port 8323 and run:
+
+```sh
+python3 scripts/test-mining-noise-live.py /absolute/path/to/nexus /absolute/path/to/NexusMiner
+```
+
+The live test uses temporary credentials and an isolated test chain, checks
+both framing lanes, rejects plaintext and a changed identity, and exercises
+Falcon exchange; it does not mine or validate production readiness. See the
+[crate README and C ABI](../../../src/LLP/mining-noise/README.md) for handshake,
+record limits, deadlines, security limitations and socket tests.

@@ -11,8 +11,8 @@ build: `make -f makefile.cli MINING_NOISE=1` (Rust 1.88 or later). Set `mining=1
 and `miningnoise=1` on a test node; both configured mining lanes then require
 Noise instead of plaintext. The node stores its identity under
 `mining-noise/identity.key` inside its network data directory. `miningssl` and
-`miningnoise` are mutually exclusive. There is no plaintext fallback. The
-live NexusMiner connection still needs the companion socket integration.
+`miningnoise` are mutually exclusive. There is no plaintext fallback. Use a
+matching Noise-enabled NexusMiner build.
 
 The node caps socket waits at 250 ms in Noise mode, even with a longer or
 indefinite `miningwait`, so it can check the five-second handshake deadline.

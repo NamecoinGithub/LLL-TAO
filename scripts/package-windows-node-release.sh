@@ -32,6 +32,9 @@ mkdir -p "${STAGE_DIR}" "${DIST_DIR}"
 cp "${EXE_PATH}" "${STAGE_DIR}/nexus.exe"
 cp "${REPO_ROOT}/config/nexus.conf.windows-localhost-mining" "${STAGE_DIR}/nexus.conf.example"
 cp "${REPO_ROOT}/docs/release/windows-node/README.md" "${STAGE_DIR}/README.md"
+cp "${REPO_ROOT}/docs/current/mining/encrypted-mining-transports.md" "${STAGE_DIR}/encrypted-mining-transports.md"
+cp "${REPO_ROOT}/LICENSE" "${STAGE_DIR}/LICENSE"
+git -C "${REPO_ROOT}" rev-parse HEAD > "${STAGE_DIR}/SOURCE_COMMIT.txt"
 
 copy_if_missing() {
     local src="$1"
@@ -81,6 +84,16 @@ copy_runtime_dlls() {
 }
 
 copy_runtime_dlls
+
+if [ -n "${MINGW_PREFIX:-}" ] && [ -d "${MINGW_PREFIX}/share/licenses" ]; then
+    mkdir -p "${STAGE_DIR}/third-party-licenses"
+    for package in db gcc-libs libgcc 'libstdc++' libwinpthread openssl zlib; do
+        if [ -d "${MINGW_PREFIX}/share/licenses/${package}" ]; then
+            cp -R "${MINGW_PREFIX}/share/licenses/${package}" "${STAGE_DIR}/third-party-licenses/"
+        fi
+    done
+    pacman -Q > "${STAGE_DIR}/MSYS2_PACKAGES.txt"
+fi
 
 (
     cd "${STAGE_DIR}"

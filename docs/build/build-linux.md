@@ -53,6 +53,10 @@ sudo cp nexus /usr/bin
 For a non-system Berkeley DB installation, pass `BDB_INCLUDE_PATH` and
 `BDB_LIB_PATH` to `make`. Shared libraries must also be discoverable at
 runtime, for example through `LD_LIBRARY_PATH`.
+
+For the optional experimental mining Noise transport, install Rust/Cargo 1.88
+or newer and build with `MINING_NOISE=1`. For setup, peer verification and
+testing, see [Encrypted mining transports](../current/mining/encrypted-mining-transports.md).
 <br />
 
 ### `Optional daemon configuration file`

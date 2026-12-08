@@ -1,0 +1,31 @@
+# Localhost mining example. Copy to the node data directory as nexus.conf,
+# replace every placeholder, and protect the file before starting the node.
+daemon=0
+rpcuser=REPLACE_WITH_SECURE_RANDOM_RPC_USER
+rpcpassword=REPLACE_WITH_SECURE_RANDOM_RPC_PASSWORD
+apiuser=REPLACE_WITH_SECURE_RANDOM_API_USER
+apipassword=REPLACE_WITH_SECURE_RANDOM_API_PASSWORD
+
+server=1
+listen=1
+maxconnections=16
+mining=1
+miningport=9323
+legacyminingport=8323
+llpallowip=127.0.0.1
+falcon=1
+miningthreads=4
+miningstatelesstimeout=300
+mininglegacytimeout=300
+verbose=2
+log=1
+
+# Linux Noise-capable node and miner only; disables plaintext mining on both
+# ports. Read encrypted-mining-transports.md before enabling.
+#miningnoise=1
+
+# For unattended mining with an existing sigchain, configure these privately:
+#autologin=1
+#username=YOUR_SIGCHAIN_USERNAME
+#password=YOUR_SIGCHAIN_PASSWORD
+#pin=YOUR_SIGCHAIN_PIN

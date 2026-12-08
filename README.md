@@ -34,7 +34,7 @@ The LLL-TAO node implements a secure, post-quantum Falcon handshake for miner au
 
 #### Security Features
 - **Post-Quantum Signatures**: Utilizes Falcon-512/1024 signature schemes for quantum-resistant authentication
-- **ChaCha20 Encryption**: Optional ChaCha20 encryption for Falcon public key exchange (mandatory for public nodes, optional for localhost)
+- **Legacy ChaCha20 wrapping**: Uses a genesis-derived key; it does not provide a confidential transport.
 - **Session Key Generation**: Dynamic session keys tied to Tritium GenesisHash ownership
 - **Replay Protection**: Timestamp-based validation prevents replay attacks
 
@@ -51,11 +51,12 @@ The LLL-TAO node implements a secure, post-quantum Falcon handshake for miner au
 - ChaCha20 encryption optional (plaintext allowed)
 - Direct reward payout to configured Tritium account
 
-**Public Pool Mining (Internet)**
-- Mandatory TLS 1.3 with ChaCha20-Poly1305-SHA256 cipher suite
-- Required Falcon public key encryption during handshake
-- Rewards tied to Tritium GenesisHash for stateful validation
-- Session-based authentication with automatic purging
+**Remote Mining**
+- Use a trusted VPN or authenticated encrypted tunnel and restrict miner access.
+- Native mining TLS is experimental and not ready for deployment. Noise is an
+  opt-in Linux pilot requiring matching node and miner builds.
+- Falcon authentication and rewards tied to the Tritium GenesisHash remain
+  separate from transport security.
 
 #### Quick Start: Node Pool Server `nexus.conf`
 
@@ -91,7 +92,7 @@ falcon=1
 ```
 
 > **Localhost Testing:** Use `llpallowip=127.0.0.1` — miners on the same machine connect to `127.0.0.1:9323`  
-> **Public Internet:** Switch to `llpallowip=0.0.0.0` — miners point to your public IP on port `9323`  
+> **Remote miners:** Use a trusted tunnel and restrict access to known miner addresses.
 > **Security:** `chmod 600 ~/.Nexus/nexus.conf` to protect your credentials
 
 The node runs **two mining servers simultaneously**:

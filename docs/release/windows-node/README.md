@@ -2,6 +2,17 @@
 
 This portable package contains `nexus.exe`, an example localhost mining
 configuration, and dependency DLLs when the build is dynamically linked.
+This Windows build does not support mining Noise. Native mining TLS is
+experimental and not ready for deployment; use a trusted tunnel for remote
+mining.
+
+The MSYS2 Windows package uses Berkeley DB 6.2, distributed under AGPL-3.0
+or later. Back up your wallet before moving between Berkeley DB versions.
+`third-party-licenses` contains the runtime license notices, and
+`MSYS2_PACKAGES.txt` records installed dependency versions. The matching
+[node source](https://github.com/NamecoinGithub/LLL-TAO) is identified by
+`SOURCE_COMMIT.txt`; the [MSYS2 Berkeley DB build recipe](https://github.com/msys2/MINGW-packages/tree/master/mingw-w64-db)
+identifies its upstream source and patches.
 
 ## Quick start
 
