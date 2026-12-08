@@ -56,10 +56,8 @@ fn persistent_identity_does_not_make_session_keys_shared() {
     let same_genesis = [0xa1; 32];
     assert_eq!(client.seal(&same_genesis, &mut record), Err(Error::State));
     let required = cfg!(windows).then_some(first_key.public_key());
-    assert!(verify_or_pin_server(&pin, &peer, required).unwrap());
-    client.trust_server(&peer).unwrap();
-    assert!(!verify_or_pin_server(&pin, &second_peer, required).unwrap());
-    second.trust_server(&peer).unwrap();
+    assert!(client.pin_server(&pin, required).unwrap());
+    assert!(!second.pin_server(&pin, required).unwrap());
 
     let mut other_record = [0; Sizes::MAX_RECORD];
     let n = client.seal(&same_genesis, &mut record).unwrap();
@@ -86,6 +84,91 @@ fn persistent_identity_does_not_make_session_keys_shared() {
         payload.len()
     );
     assert_eq!(plain.as_slice(), payload);
+}
+
+#[test]
+fn established_session_survives_identity_replacement_and_setup_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let identity_file = dir.path().join("node.key");
+    let pin_file = dir.path().join("node.pin");
+    let identity = ServerIdentity::load_or_create(&identity_file).unwrap();
+    let (mut client, mut server, _) = handshake(Lane::Stateless, &identity);
+    assert_eq!(
+        client.pin_server(&pin_file, Some(identity.public_key())),
+        Ok(true)
+    );
+    let mut record = [0; 32];
+    let mut plain = [0; 4];
+    let n = client.seal(b"work", &mut record).unwrap();
+    assert_eq!(server.open(&record[..n], &mut plain), Ok(4));
+
+    fs::remove_file(&identity_file).unwrap();
+    let replacement = ServerIdentity::load_or_create(&identity_file).unwrap();
+    drop(identity);
+    let (mut newcomer, _, _) = handshake(Lane::Stateless, &replacement);
+    let expected = Some(replacement.public_key());
+    assert_eq!(
+        newcomer.pin_server(&pin_file, expected),
+        Err(Error::IdentityMismatch)
+    );
+    assert_eq!(newcomer.seal(b"work", &mut record), Err(Error::State));
+
+    fs::remove_file(&pin_file).unwrap();
+    assert_eq!(client.pin_server(&pin_file, expected), Err(Error::State));
+    assert!(!pin_file.exists());
+    assert_eq!(
+        client.trust_server(replacement.public_key()),
+        Err(Error::State)
+    );
+    assert_eq!(client.client_hello(), Err(Error::State));
+    assert_eq!(client.client_finish(&[]), Err(Error::State));
+    assert_eq!(server.server_hello(&[]), Err(Error::State));
+
+    let n = client.seal(b"more", &mut record).unwrap();
+    assert_eq!(server.open(&record[..n], &mut plain), Ok(4));
+    assert_eq!(&plain, b"more");
+    let n = server.seal(b"done", &mut record).unwrap();
+    assert_eq!(client.open(&record[..n], &mut plain), Ok(4));
+    assert_eq!(&plain, b"done");
+}
+
+#[test]
+fn zeroizing_cipher_interoperates_with_the_default_snow_provider() {
+    let dir = tempfile::tempdir().unwrap();
+    let identity = ServerIdentity::load_or_create(&dir.path().join("node.key")).unwrap();
+    let mut server = MiningNoise::server(Lane::Legacy, &identity).unwrap();
+    let mut client = snow::Builder::new("Noise_NX_25519_ChaChaPoly_SHA256".parse().unwrap())
+        .prologue(b"Nexus Mining Noise v1\x01")
+        .unwrap()
+        .build_initiator()
+        .unwrap();
+    let mut hello = [0; Sizes::CLIENT_HELLO];
+    assert_eq!(client.write_message(&[], &mut hello), Ok(hello.len()));
+    let reply = server.server_hello(&hello).unwrap();
+    assert_eq!(client.read_message(&reply, &mut []), Ok(0));
+    assert_eq!(
+        client.get_remote_static(),
+        Some(identity.public_key().as_slice())
+    );
+    let mut client = client.into_transport_mode().unwrap();
+
+    let mut record = [0; 32];
+    let mut plain = [0; 4];
+    for payload in [b"work", b"more"] {
+        let n = client
+            .write_message(payload, &mut record[Sizes::PREFIX..])
+            .unwrap();
+        record[..Sizes::PREFIX].copy_from_slice(&(n as u16).to_be_bytes());
+        assert_eq!(server.open(&record[..n + Sizes::PREFIX], &mut plain), Ok(4));
+        assert_eq!(&plain, payload);
+
+        let n = server.seal(payload, &mut record).unwrap();
+        assert_eq!(
+            client.read_message(&record[Sizes::PREFIX..n], &mut plain),
+            Ok(4)
+        );
+        assert_eq!(&plain, payload);
+    }
 }
 
 #[test]

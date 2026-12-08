@@ -1,4 +1,4 @@
-use crate::KEY_BYTES;
+use crate::{cipher::MiningCipher, KEY_BYTES};
 use curve25519_dalek::montgomery::MontgomeryPoint;
 use snow::params::{CipherChoice, DHChoice, HashChoice};
 use snow::resolvers::{CryptoResolver, DefaultResolver};
@@ -26,8 +26,21 @@ impl CryptoResolver for MiningResolver {
     }
 
     fn resolve_cipher(&self, choice: &CipherChoice) -> Option<Box<dyn Cipher>> {
-        DefaultResolver.resolve_cipher(choice)
+        match choice {
+            CipherChoice::ChaChaPoly => Some(Box::<MiningCipher>::default()),
+            _ => None,
+        }
     }
+}
+
+pub(crate) fn clamps_to_zero_seed(seed: &[u8; KEY_BYTES]) -> bool {
+    // Ignore the five bits X25519 overwrites before doing scalar multiplication.
+    let middle = &seed[1..KEY_BYTES - 1];
+    bool::from(
+        (seed[0] & 0xf8).ct_eq(&0)
+            & middle.ct_eq(&[0; KEY_BYTES - 2])
+            & (seed[KEY_BYTES - 1] & 0x3f).ct_eq(&0),
+    )
 }
 
 pub(crate) fn public_key(private: &[u8; KEY_BYTES]) -> [u8; KEY_BYTES] {
@@ -62,6 +75,10 @@ impl Dh for X25519 {
         if let Err(error) = rng.try_fill_bytes(self.private.as_mut()) {
             self.private.zeroize();
             return Err(error);
+        }
+        if clamps_to_zero_seed(&self.private) {
+            self.private.zeroize();
+            return Err(Error::Rng);
         }
         self.public = public_key(&self.private);
         Ok(())

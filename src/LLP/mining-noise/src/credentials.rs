@@ -81,18 +81,19 @@ pub struct ServerIdentity {
 impl ServerIdentity {
     /// Load at listener startup, before accepting connections. Use a private
     /// data directory (including private inherited ACLs on Windows).
-    /// Existing unreadable or all-zero keys are not replaced.
+    /// Existing unreadable keys or seeds equivalent to all-zero after X25519
+    /// clamping are rejected and not replaced.
     pub fn load_or_create(path: &Path) -> Result<Self, Error> {
         let (private, _) = load_or_create(path, || {
             let mut key = Zeroizing::new([0; KEY_BYTES]);
             let mut rng = dh::MiningResolver.resolve_rng().ok_or(Error::Crypto)?;
             Random::try_fill_bytes(rng.as_mut(), key.as_mut())?;
-            if bool::from(key.ct_eq(&[0; KEY_BYTES])) {
+            if dh::clamps_to_zero_seed(&key) {
                 return Err(Error::Crypto);
             }
             Ok(key)
         })?;
-        if bool::from(private.ct_eq(&[0; KEY_BYTES])) {
+        if dh::clamps_to_zero_seed(&private) {
             return Err(Error::Storage);
         }
         let public = dh::public_key(&private);
@@ -166,17 +167,22 @@ mod tests {
     }
 
     #[test]
-    fn identity_rejects_a_zeroed_file_without_replacing_it() {
+    fn identity_rejects_zero_and_equivalent_seeds_without_replacing_them() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("node.key");
         ServerIdentity::load_or_create(&path).unwrap();
-        std::fs::write(&path, [0; KEY_BYTES]).unwrap();
 
-        assert!(matches!(
-            ServerIdentity::load_or_create(&path),
-            Err(Error::Storage)
-        ));
-        assert_eq!(std::fs::read(&path).unwrap(), [0; KEY_BYTES]);
+        let mut equivalent = [0; KEY_BYTES];
+        equivalent[0] = 7;
+        equivalent[KEY_BYTES - 1] = 0xc0;
+        for seed in [[0; KEY_BYTES], equivalent] {
+            std::fs::write(&path, seed).unwrap();
+            assert!(matches!(
+                ServerIdentity::load_or_create(&path),
+                Err(Error::Storage)
+            ));
+            assert_eq!(std::fs::read(&path).unwrap(), seed);
+        }
     }
 
     #[test]

@@ -114,7 +114,8 @@ LLL-TAO checkout.
    distribute only the 32-byte public key over a separate authenticated
    channel. File removal or replacement does not affect the running
    listener. At the next startup, a missing file creates a new identity;
-   an all-zero file is rejected and left untouched.
+   an all-zero seed or one that clamps to the same X25519 scalar is rejected
+   and left untouched.
 2. **Per connection:** Create a fresh `nexus_mining_noise_server_from_identity`
    session and matching client in the same lane. After the handshake, call
    `nexus_mining_noise_client_pin` with an endpoint-specific pin path in the
@@ -128,7 +129,10 @@ LLL-TAO checkout.
    traffic, then run normal Falcon authentication inside the tunnel. Handle
    partial reads and writes, bound handshake deadlines and I/O queues, and
    close on verification or record failures without falling back to
-   plaintext. Use the
+   plaintext. Apply identity and pin changes to new handshakes only. Let
+   established connections continue with their existing traffic keys during
+   planned rotation; if compromise is suspected, explicitly disconnect the
+   affected sessions instead. Use the
    [crate README and C ABI](../../../src/LLP/mining-noise/README.md) for
    handshake sizes, record limits, and buffer and handle lifetimes.
 4. **Before deployment:** Validate both mining lanes with real jobs and

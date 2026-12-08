@@ -18,8 +18,9 @@ first use (TOFU) and remains susceptible to active interception. Windows
 requires an independently verified public key on every connection because a
 pin alone is not guaranteed to survive power loss. A mismatch or storage
 error never replaces a key or enables the session. Store credentials in a
-private application directory; an all-zero identity file is rejected and left
-untouched.
+private application directory. Identity files that are all-zero or clamp to
+the same X25519 scalar are rejected and left untouched. This check does not
+establish the entropy of an imported seed; use the library's OS-generated key.
 
 The prologue is the ASCII `Nexus Mining Noise v1` followed by a byte identifying
 legacy (`1`) or stateless (`2`) framing. The client and server send 32 and 96
@@ -30,8 +31,17 @@ big-endian ciphertext length, followed by ciphertext and its 16-byte tag.
 Records carry 1-16,384 plaintext bytes; larger LLP frames span records. Noise
 manages independent directional keys and counters, so no per-record nonce is
 transmitted. Invalid records or failed authentication end the Noise session.
-The X25519 provider rejects all-zero shared secrets before Snow can use them
-and zeroizes the private keys it stores when the handshake is dropped.
+The providers wipe their stored X25519 private keys and both directional
+ChaCha20-Poly1305 keys on drop. Snow 0.10.3 still uses non-zeroizing
+internal copies in its handshake and key derivation (including checkpoint and
+split buffers), so this does not guarantee erasure of every transient copy.
+
+Established sessions own their traffic keys and do not need the identity or
+pin files again. Swapping the startup identity for future handshakes does not
+reset established sessions. Reconnects with the replacement key require
+explicit trust provisioning. A local setup call in the wrong phase returns a
+state error without resetting a session; malformed or unauthenticated
+records still end the affected session.
 
 Falcon authentication runs after transport establishment. A genesis hash is
 reward-routing data only and does not influence transport keys. The live

@@ -1,9 +1,6 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
-use crate::{
-    verify_or_pin_server, EncryptedPacketSizes as Sizes, Error, Lane, MiningNoise, ServerIdentity,
-    KEY_BYTES,
-};
+use crate::{EncryptedPacketSizes as Sizes, Error, Lane, MiningNoise, ServerIdentity, KEY_BYTES};
 use std::ffi::{c_char, CStr};
 use std::path::Path;
 
@@ -184,21 +181,10 @@ pub unsafe extern "C" fn nexus_mining_noise_client_pin(
     let (Some(noise), Some(path)) = (unsafe { noise.as_mut() }, unsafe { path(pin_file) }) else {
         return ARGUMENT;
     };
-    // On any pin or storage error the session never becomes usable.
-    let crate::State::AwaitingTrust(_, key) = &noise.state else {
-        return status(Error::State);
-    };
-    let key = *key;
-    match verify_or_pin_server(path, &key, unsafe { required.as_ref() }) {
-        Ok(first) => noise
-            .trust_server(&key)
-            .map(|()| i32::from(first))
-            .unwrap_or_else(status),
-        Err(err) => {
-            noise.state = crate::State::Failed;
-            status(err)
-        }
-    }
+    noise
+        .pin_server(path, unsafe { required.as_ref() })
+        .map(i32::from)
+        .unwrap_or_else(status)
 }
 
 #[no_mangle]

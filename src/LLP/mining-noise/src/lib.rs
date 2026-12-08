@@ -1,9 +1,11 @@
+mod cipher;
 mod credentials;
 mod dh;
 mod ffi;
 
 pub use credentials::{verify_or_pin_server, ServerIdentity};
 use snow::{Builder, HandshakeState, TransportState};
+use std::path::Path;
 use subtle::ConstantTimeEq;
 
 const PATTERN: &str = "Noise_NX_25519_ChaChaPoly_SHA256";
@@ -54,10 +56,15 @@ impl EncryptedPacketSizes {
     }
 }
 
+#[derive(PartialEq, Eq)]
+enum HandshakePhase {
+    ClientHello,
+    ClientAwaitingServer,
+    ServerAwaitingClient,
+}
+
 enum State {
-    ClientHello(HandshakeState),
-    ClientAwaitingServer(HandshakeState),
-    ServerAwaitingClient(HandshakeState),
+    Handshaking(HandshakePhase, Box<HandshakeState>),
     AwaitingTrust(TransportState, [u8; KEY_BYTES]),
     Established(TransportState),
     Failed,
@@ -69,43 +76,51 @@ pub struct MiningNoise {
 }
 
 impl MiningNoise {
-    fn handshake(lane: Lane, key: Option<&[u8; KEY_BYTES]>) -> Result<HandshakeState, Error> {
+    fn handshake(lane: Lane, key: Option<&[u8; KEY_BYTES]>) -> Result<Box<HandshakeState>, Error> {
         let mut prologue = PROLOGUE.to_vec();
         prologue.push(lane as u8);
         let params = PATTERN.parse().map_err(|_| Error::Crypto)?;
         let builder =
             Builder::with_resolver(params, Box::new(dh::MiningResolver)).prologue(&prologue)?;
-        Ok(match key {
+        let handshake = match key {
             Some(key) => builder.local_private_key(key)?.build_responder()?,
             None => builder.build_initiator()?,
-        })
+        };
+        Ok(Box::new(handshake))
     }
 
     pub fn client(lane: Lane) -> Result<Self, Error> {
         Ok(Self {
-            state: State::ClientHello(Self::handshake(lane, None)?),
+            state: State::Handshaking(HandshakePhase::ClientHello, Self::handshake(lane, None)?),
         })
     }
 
     pub fn server(lane: Lane, identity: &ServerIdentity) -> Result<Self, Error> {
         Ok(Self {
-            state: State::ServerAwaitingClient(Self::handshake(
-                lane,
-                Some(identity.private_key()),
-            )?),
+            state: State::Handshaking(
+                HandshakePhase::ServerAwaitingClient,
+                Self::handshake(lane, Some(identity.private_key()))?,
+            ),
         })
     }
 
+    fn take_handshake(&mut self, expected: HandshakePhase) -> Result<Box<HandshakeState>, Error> {
+        match std::mem::replace(&mut self.state, State::Failed) {
+            State::Handshaking(phase, handshake) if phase == expected => Ok(handshake),
+            state => {
+                self.state = state;
+                Err(Error::State)
+            }
+        }
+    }
+
     pub fn client_hello(&mut self) -> Result<[u8; EncryptedPacketSizes::CLIENT_HELLO], Error> {
-        let State::ClientHello(mut handshake) = std::mem::replace(&mut self.state, State::Failed)
-        else {
-            return Err(Error::State);
-        };
+        let mut handshake = self.take_handshake(HandshakePhase::ClientHello)?;
         let mut hello = [0; EncryptedPacketSizes::CLIENT_HELLO];
         if handshake.write_message(&[], &mut hello)? != hello.len() {
             return Err(Error::Crypto);
         }
-        self.state = State::ClientAwaitingServer(handshake);
+        self.state = State::Handshaking(HandshakePhase::ClientAwaitingServer, handshake);
         Ok(hello)
     }
 
@@ -113,11 +128,7 @@ impl MiningNoise {
         &mut self,
         hello: &[u8],
     ) -> Result<[u8; EncryptedPacketSizes::SERVER_HELLO], Error> {
-        let State::ServerAwaitingClient(mut handshake) =
-            std::mem::replace(&mut self.state, State::Failed)
-        else {
-            return Err(Error::State);
-        };
+        let mut handshake = self.take_handshake(HandshakePhase::ServerAwaitingClient)?;
         if hello.len() != EncryptedPacketSizes::CLIENT_HELLO
             || handshake.read_message(hello, &mut [])? != 0
         {
@@ -132,11 +143,7 @@ impl MiningNoise {
     }
 
     pub fn client_finish(&mut self, hello: &[u8]) -> Result<[u8; KEY_BYTES], Error> {
-        let State::ClientAwaitingServer(mut handshake) =
-            std::mem::replace(&mut self.state, State::Failed)
-        else {
-            return Err(Error::State);
-        };
+        let mut handshake = self.take_handshake(HandshakePhase::ClientAwaitingServer)?;
         if hello.len() != EncryptedPacketSizes::SERVER_HELLO
             || handshake.read_message(hello, &mut [])? != 0
         {
@@ -151,21 +158,44 @@ impl MiningNoise {
         Ok(identity)
     }
 
-    /// Call with an independently verified key or, where supported, the key
-    /// accepted by [`verify_or_pin_server`]. Windows requires independent
-    /// verification even with a saved pin. Receiving a server key alone
-    /// never enables application data.
+    /// Establish the session with an independently verified key. If using a
+    /// pin file, use [`Self::pin_server`] instead.
     pub fn trust_server(&mut self, expected: &[u8; KEY_BYTES]) -> Result<(), Error> {
-        let State::AwaitingTrust(transport, identity) =
-            std::mem::replace(&mut self.state, State::Failed)
-        else {
-            return Err(Error::State);
-        };
-        if !bool::from(identity.ct_eq(expected)) {
-            return Err(Error::IdentityMismatch);
+        self.establish_client(|identity| {
+            if bool::from(identity.ct_eq(expected)) {
+                Ok(())
+            } else {
+                Err(Error::IdentityMismatch)
+            }
+        })
+    }
+
+    /// Verify or persist an endpoint pin and establish the session in one
+    /// operation. Windows always requires an independently verified key.
+    /// Returns true if a new pin was saved.
+    pub fn pin_server(
+        &mut self,
+        path: &Path,
+        required: Option<&[u8; KEY_BYTES]>,
+    ) -> Result<bool, Error> {
+        self.establish_client(|identity| verify_or_pin_server(path, identity, required))
+    }
+
+    fn establish_client<T>(
+        &mut self,
+        verify: impl FnOnce(&[u8; KEY_BYTES]) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        match std::mem::replace(&mut self.state, State::Failed) {
+            State::AwaitingTrust(transport, identity) => {
+                let verified = verify(&identity)?;
+                self.state = State::Established(transport);
+                Ok(verified)
+            }
+            state => {
+                self.state = state;
+                Err(Error::State)
+            }
         }
-        self.state = State::Established(transport);
-        Ok(())
     }
 
     pub fn seal(&mut self, plaintext: &[u8], record: &mut [u8]) -> Result<usize, Error> {
