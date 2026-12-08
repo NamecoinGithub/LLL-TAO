@@ -257,6 +257,9 @@ namespace LLP
         /* Priority is retained for callers, but cannot reorder the byte stream. */
         int32_t Write(const std::vector<uint8_t>& vData, size_t nBytes, bool fPriority);
 
+        /** Send-buffer limit shared by packet admission, Noise writes, and connection health checks. **/
+        virtual uint64_t GetMaxSendBuffer() const;
+
 
         /** Flush
          *

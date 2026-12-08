@@ -35,12 +35,17 @@ transmitted. Invalid records or failed authentication end the Noise session.
 Falcon authentication runs after transport establishment. A genesis hash is
 reward-routing data only and does not influence transport keys. The node consumes
 fragments on the existing data thread, allows five seconds for the client hello,
-and queues encrypted output through the ordinary TCP send buffer. Enable Noise
-by default for solo mining only after both
-binaries can interoperate with real jobs, submissions, and reconnects. Keep
+and queues encrypted output through the ordinary TCP send buffer
+after accounting for record overhead against the connection's configured send
+limit (`maxsendbuffer` before Falcon authentication, `miningmaxsendbuffer` after).
+Enable Noise by default for solo mining only after both binaries can
+interoperate with real jobs, submissions, and reconnects. Keep
 operator-configured mining TLS, public Tritium P2P, and staking separate.
 
 Run the codec and identity tests with `cargo test --locked`. Build the static
 library for the companion C++ interoperability check with `cargo build --locked`.
 Run the node socket helper check from the repository root with
 `make -f makefile.cli MINING_NOISE=1 test-mining-noise-socket`.
+For the socket and data-thread integration tests, use a clean checkout or
+clean build, compile with `make -f makefile.cli UNIT_TESTS=1 MINING_NOISE=1`,
+then run `./nexus '[noise]'`.

@@ -1242,6 +1242,7 @@ $(NOISE_LIB): $(NOISE_INPUTS)
 
 build/LLP_mining_noise_socket.o: CXXFLAGS += -DENABLE_MINING_NOISE
 build/LLP_mining_noise_socket.o: $(NOISE_DIR)/nexus_mining_noise.h
+build/Tests_LLP_socket_buffer_tests.o: CXXFLAGS += -DENABLE_MINING_NOISE
 
 .PHONY: test-mining-noise-socket
 test-mining-noise-socket: build/MiningNoiseSocketTest
@@ -1258,7 +1259,7 @@ build/mining-noise-build-mode: check-mining-noise-build-mode
 	@printf '%s\n' '$(if $(NOISE_LIB),enabled,disabled)' | cmp -s - $@ || \
 		printf '%s\n' '$(if $(NOISE_LIB),enabled,disabled)' > $@
 
-build/LLP_mining_noise_socket.o: build/mining-noise-build-mode
+build/LLP_mining_noise_socket.o build/Tests_LLP_socket_buffer_tests.o: build/mining-noise-build-mode
 
 #build the final executable
 nexus: $(OBJS:obj/%=build/%) $(NOISE_LIB)

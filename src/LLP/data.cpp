@@ -154,7 +154,7 @@ namespace LLP
     template <class ProtocolType>
     DataThread<ProtocolType>::DataThread(const uint32_t nID, const bool ffDDOSIn,
                                          const uint32_t rScore, const uint32_t cScore,
-                                         const uint32_t nTimeout, const bool fMeter)
+                                         const uint32_t nTimeout, const bool fMeter, const bool fUseEpoll)
     : fDDOS           (ffDDOSIn)
     , fMETER          (fMeter)
     , fDestruct       (false)
@@ -182,7 +182,7 @@ namespace LLP
          * loop used by P2P/API/RPC DataThreads.  epoll_wait() is called
          * with a 1ms timeout (vs 100ms poll) and only returns fds with
          * pending events, giving O(ready) instead of O(all) per iteration. */
-        if constexpr (is_mining_data_thread_v<ProtocolType>)
+        if(is_mining_data_thread_v<ProtocolType> && fUseEpoll)
         {
             m_nEpollFd = ::epoll_create1(EPOLL_CLOEXEC);
             if(m_nEpollFd < 0)
@@ -398,8 +398,7 @@ namespace LLP
                 ThreadEpoll();
                 return;
             }
-            /* If epoll_create1 failed, fall through to the poll() path as a fallback. */
-            debug::log(1, FUNCTION, "Mining DataThread ", ID, " falling back to poll() (epoll unavailable)");
+            debug::log(1, FUNCTION, "Mining DataThread ", ID, " using poll()");
         }
 #endif
 

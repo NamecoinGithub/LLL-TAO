@@ -25,6 +25,14 @@ ________________________________________________________________________________
 #include <LLP/include/peer_tls_pins.h>
 #include <LLC/include/x509_cert.h>
 
+#ifdef ENABLE_MINING_NOISE
+#include <LLP/include/mining_noise_socket.h>
+#include <LLP/mining-noise/nexus_mining_noise.h>
+#include <array>
+#include <cstdlib>
+#include <optional>
+#endif
+
 #include <Util/include/args.h>
 #include <Util/include/config.h>
 #include <Util/include/debug.h>
@@ -650,9 +658,9 @@ namespace
     }
 
     template <class Predicate>
-    bool WaitUntil(Predicate predicate)
+    bool WaitUntil(Predicate predicate, std::chrono::seconds timeout = std::chrono::seconds(3))
     {
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+        const auto deadline = std::chrono::steady_clock::now() + timeout;
         while(!predicate() && std::chrono::steady_clock::now() < deadline)
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         return predicate();
@@ -1220,6 +1228,249 @@ struct FdGuard
     FdGuard(const FdGuard&) = delete;
     FdGuard& operator=(const FdGuard&) = delete;
 };
+
+#ifdef ENABLE_MINING_NOISE
+namespace
+{
+    struct NoiseTestArg
+    {
+        const std::string name;
+        std::optional<std::string> previous;
+
+        NoiseTestArg(const char* key, const char* value) : name(key)
+        {
+            const auto it = config::mapArgs.find(name);
+            if(it != config::mapArgs.end())
+                previous = it->second;
+            config::mapArgs[name] = value;
+        }
+
+        ~NoiseTestArg()
+        {
+            if(previous)
+                config::mapArgs[name] = *previous;
+            else
+                config::mapArgs.erase(name);
+        }
+    };
+
+    struct NoisePair
+    {
+        FdGuard peer{-1};
+        FdGuard server{-1};
+        std::unique_ptr<NexusMiningNoise, decltype(&nexus_mining_noise_free)>
+            client{nullptr, nexus_mining_noise_free};
+        std::string path;
+
+        NoisePair()
+        {
+            int fds[2];
+            REQUIRE(socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0);
+            peer.fd = fds[0];
+            server.fd = fds[1];
+            const timeval timeout{3, 0};
+            REQUIRE(setsockopt(peer.fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) == 0);
+        }
+
+        ~NoisePair()
+        {
+            if(!path.empty())
+            {
+                std::error_code error;
+                std::filesystem::remove(path + "/client.pin", error);
+                std::filesystem::remove(path + "/mining-noise/identity.key", error);
+                std::filesystem::remove(path + "/mining-noise", error);
+                std::filesystem::remove(path, error);
+            }
+        }
+
+        void Enable(LLP::Socket& socket)
+        {
+            auto dir = (std::filesystem::temp_directory_path() / "nexus-noise.XXXXXX").string();
+            REQUIRE(mkdtemp(dir.data()) != nullptr);
+            path = std::move(dir);
+            REQUIRE(LLP::MiningNoiseSocket::Initialize(path + '/') == 0);
+            REQUIRE(socket.EnableMiningNoise(false));
+        }
+
+        void Send(const uint8_t* data, size_t size) const
+        {
+            REQUIRE(send(peer.fd, data, size, MSG_NOSIGNAL) == static_cast<ssize_t>(size));
+        }
+
+        void SendHello()
+        {
+            NexusMiningNoise* raw = nullptr;
+            REQUIRE(nexus_mining_noise_client(NEXUS_NOISE_LEGACY, &raw) == 0);
+            client.reset(raw);
+            std::array<uint8_t, NEXUS_NOISE_CLIENT_HELLO_BYTES> hello;
+            REQUIRE(nexus_mining_noise_client_hello(client.get(), hello.data()) == static_cast<int>(hello.size()));
+            Send(hello.data(), hello.size());
+        }
+
+        void FinishHandshake() const
+        {
+            std::array<uint8_t, NEXUS_NOISE_SERVER_HELLO_BYTES> reply;
+            REQUIRE(recv(peer.fd, reply.data(), reply.size(), MSG_WAITALL) == static_cast<ssize_t>(reply.size()));
+            std::array<uint8_t, NEXUS_NOISE_KEY_BYTES> key;
+            REQUIRE(nexus_mining_noise_client_finish(client.get(), reply.data(), key.data())
+                == static_cast<int>(key.size()));
+            REQUIRE(nexus_mining_noise_client_pin(client.get(), (path + "/client.pin").c_str(), key.data()) == 1);
+        }
+
+        void Handshake(LLP::Socket& socket)
+        {
+            SendHello();
+            REQUIRE(socket.AdvanceMiningNoise() == LLP::Socket::NoiseReadiness::ReplySent);
+            FinishHandshake();
+        }
+    };
+}
+
+TEST_CASE("Mining data threads drain multiple frames from one Noise record", "[socket][noise]")
+{
+    const bool useEpoll = GENERATE(false, true);
+    CAPTURE(useEpoll);
+    NoisePair pair;
+    LLP::Socket accepted(pair.server.fd, LLP::BaseAddress());
+    pair.Enable(accepted);
+    LLP::DataThread<LLP::Miner> thread(999, false, 0, 0, 60, true, useEpoll);
+    REQUIRE((thread.m_nEpollFd >= 0) == useEpoll);
+    auto connection = std::make_shared<LLP::Miner>(accepted, nullptr, false);
+    InstallTestConnection(thread, connection);
+    pair.server.fd = -1; // The connection owns this descriptor.
+    pair.SendHello();
+    pair.FinishHandshake();
+
+    const std::vector<uint8_t> frame{253, 0, 0, 0, 0};
+    constexpr unsigned frameCount = 8;
+    std::vector<uint8_t> batch;
+    for(unsigned i = 0; i < frameCount; ++i)
+        batch.insert(batch.end(), frame.begin(), frame.end());
+    std::vector<uint8_t> wire(batch.size() + NEXUS_NOISE_PREFIX_BYTES + NEXUS_NOISE_TAG_BYTES);
+    REQUIRE(nexus_mining_noise_seal(pair.client.get(), batch.data(), batch.size(), wire.data(), wire.size())
+        == static_cast<int>(wire.size()));
+
+    const auto before = LLP::Miner::REQUESTS.load();
+    pair.Send(wire.data(), wire.size());
+    REQUIRE(WaitUntil([&] { return LLP::Miner::REQUESTS.load() >= before + frameCount; }));
+    REQUIRE(LLP::Miner::REQUESTS.load() == before + frameCount);
+    REQUIRE(connection->ReceivedBytes() == batch.size());
+    REQUIRE(connection->Available() == 0);
+    REQUIRE_FALSE(connection->ReadBuffered());
+    REQUIRE(connection->Connected());
+}
+
+TEST_CASE("Mining data threads reap a silent Noise handshake", "[socket][noise]")
+{
+    const bool useEpoll = GENERATE(false, true);
+    CAPTURE(useEpoll);
+    NoiseTestArg noise("-miningnoise", "1");
+    NoiseTestArg wait("-miningwait", useEpoll ? "-1" : "10000");
+    NoisePair pair;
+    LLP::Socket accepted(pair.server.fd, LLP::BaseAddress());
+    LLP::DataThread<LLP::Miner> thread(999, false, 0, 0, 60, true, useEpoll);
+    REQUIRE((thread.m_nEpollFd >= 0) == useEpoll);
+    const auto start = std::chrono::steady_clock::now();
+    pair.Enable(accepted);
+    const auto removed = InstallTestConnection(thread, std::make_shared<LLP::Miner>(accepted, nullptr, false));
+    pair.server.fd = -1;
+
+    const bool expired = WaitUntil([&] { return removed.expired(); }, std::chrono::seconds(8));
+    if(!expired)
+        shutdown(pair.peer.fd, SHUT_RDWR); // Unblock an unbounded wait if the timeout regresses.
+    REQUIRE(expired);
+    REQUIRE(std::chrono::steady_clock::now() - start >= std::chrono::milliseconds(4900));
+    REQUIRE(thread.nIncoming.load() == 0);
+    uint8_t byte;
+    REQUIRE(recv(pair.peer.fd, &byte, 1, MSG_DONTWAIT) == 0);
+}
+
+TEST_CASE("Mining Noise flush preserves write order across partial sends and EAGAIN", "[socket][noise]")
+{
+    NoisePair pair;
+    LLP::Socket socket(pair.server.fd, LLP::BaseAddress());
+    pair.Enable(socket);
+    pair.Handshake(socket);
+    SetSendBufferSize(socket.fd, 4096);
+
+    constexpr size_t overhead = NEXUS_NOISE_PREFIX_BYTES + NEXUS_NOISE_TAG_BYTES;
+    const std::vector<uint8_t> first(2 * NEXUS_NOISE_MAX_PLAINTEXT + 57, 0x12);
+    const std::vector<uint8_t> second{0x23, 0x34, 0x45};
+    const std::vector<uint8_t> third{0x56, 0x67};
+    REQUIRE(socket.Write(first, first.size()) == static_cast<int>(first.size()));
+    const auto queued = socket.Buffered();
+    REQUIRE(queued > 0);
+    REQUIRE(queued < first.size() + 3 * overhead);
+    const int flushed = socket.Flush();
+    const int error = errno;
+    REQUIRE(flushed == -1);
+    REQUIRE((error == EAGAIN || error == EWOULDBLOCK));
+    REQUIRE_FALSE(socket.Errors());
+    REQUIRE(socket.Buffered() == queued);
+    REQUIRE(socket.Write(second, second.size()) == static_cast<int>(second.size()));
+    REQUIRE(socket.Write(third, third.size(), true) == static_cast<int>(third.size()));
+    REQUIRE(socket.Buffered() == queued + second.size() + third.size() + 2 * overhead);
+
+    auto wire = DrainReadEndBytes(pair.peer.fd);
+    while(socket.Buffered())
+    {
+        REQUIRE(socket.Flush() > 0);
+        const auto sent = DrainReadEndBytes(pair.peer.fd);
+        wire.insert(wire.end(), sent.begin(), sent.end());
+    }
+    REQUIRE(wire.size() == first.size() + second.size() + third.size() + 5 * overhead);
+    size_t offset = 0;
+    std::vector<uint8_t> plain;
+    while(offset < wire.size())
+    {
+        REQUIRE(wire.size() - offset >= NEXUS_NOISE_PREFIX_BYTES);
+        const int length = nexus_mining_noise_record_size(wire.data() + offset);
+        REQUIRE(length > static_cast<int>(overhead));
+        REQUIRE(static_cast<size_t>(length) <= wire.size() - offset);
+        const auto available = static_cast<size_t>(length) - overhead;
+        const auto decoded = plain.size();
+        plain.resize(decoded + available);
+        REQUIRE(nexus_mining_noise_open(pair.client.get(), wire.data() + offset, length,
+                                       plain.data() + decoded, available) == static_cast<int>(available));
+        offset += static_cast<size_t>(length);
+    }
+    auto expected = first;
+    expected.insert(expected.end(), second.begin(), second.end());
+    expected.insert(expected.end(), third.begin(), third.end());
+    REQUIRE(plain == expected);
+    REQUIRE(socket.Flush() == 0);
+    REQUIRE(DrainReadEndBytes(pair.peer.fd).empty());
+}
+
+TEST_CASE("Mining Noise honors the authenticated send-buffer limit", "[socket][noise]")
+{
+    NoiseTestArg sendLimit("-miningmaxsendbuffer", "33554432");
+    NoisePair pair;
+    LLP::Socket accepted(pair.server.fd, LLP::BaseAddress());
+    pair.Enable(accepted);
+    LLP::Miner miner(accepted, nullptr, false);
+    miner.SetAuthenticatedForTests(true);
+    pair.Handshake(miner);
+    SetSendBufferSize(miner.fd, 4096);
+
+    LLP::Packet packet(1);
+    packet.DATA.assign(1024 * 1024, 0x12);
+    packet.LENGTH = packet.DATA.size();
+    for(unsigned i = 0; i < 18; ++i)
+        REQUIRE(miner.WritePacket(packet));
+    const auto queued = miner.Buffered();
+    REQUIRE(queued > LLP::MAX_SEND_BUFFER);
+    REQUIRE(queued < miner.GetMaxSendBuffer());
+
+    const std::vector<uint8_t> oversized(15 * 1024 * 1024, 0x23);
+    REQUIRE(miner.Write(oversized, oversized.size()) == -1);
+    REQUIRE(miner.Buffered() == queued);
+    REQUIRE(miner.MiningNoiseHealth() == LLP::Socket::NoiseHealth::Healthy);
+    REQUIRE_FALSE(miner.Errors());
+    REQUIRE(miner.WritePacket(packet));
+}
+#endif
 
 
 /* ===========================================================================

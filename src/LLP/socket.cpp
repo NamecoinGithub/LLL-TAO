@@ -17,6 +17,7 @@ ________________________________________________________________________________
 #include <cerrno>
 #include <chrono>
 #include <cstring>
+#include <limits>
 #include <stdio.h>
 
 #include <LLP/include/network.h>
@@ -951,6 +952,11 @@ namespace LLP
         return miningNoise ? miningNoise->WireSize(nBytes) : nBytes;
     }
 
+    uint64_t Socket::GetMaxSendBuffer() const
+    {
+        return config::GetArg("-maxsendbuffer", MAX_SEND_BUFFER);
+    }
+
 
     /* Write data into the socket buffer non-blocking */
     int32_t Socket::Write(const std::vector<uint8_t>& vData, size_t nBytes)
@@ -967,7 +973,7 @@ namespace LLP
             return WriteWire(vData, nBytes);
         if(miningNoise->Failed())
             return -1;
-        if(miningNoise->Pending() || nBytes != vData.size() || nBytes > MAX_SEND_BUFFER)
+        if(miningNoise->Pending() || nBytes != vData.size())
         {
             nError.store(EPROTO);
             miningNoise->Fail();
@@ -977,11 +983,12 @@ namespace LLP
         if(nBytes == 0)
             return 0;
 
-        const size_t wireSize = miningNoise->WireSize(nBytes);
-        if(wireSize + Buffered() > MAX_SEND_BUFFER)
+        const uint64_t nLimit = GetMaxSendBuffer();
+        const uint64_t nQueued = Buffered();
+        const uint64_t nWireSize = miningNoise->WireSize(nBytes);
+        if(nQueued > nLimit || nWireSize > nLimit - nQueued
+           || nWireSize > static_cast<uint64_t>(std::numeric_limits<int32_t>::max()))
         {
-            nError.store(ENOBUFS);
-            miningNoise->Fail();
             debug::log(1, FUNCTION, "mining Noise output limit reached for ", addr.ToString());
             return -1;
         }
@@ -1222,7 +1229,7 @@ namespace LLP
                 const size_t nUnsent = vBuffer.size() - m_nFlushOffset;
                 if(nUnsent > 0)
                 {
-                    nBytes = std::min<uint32_t>(static_cast<uint32_t>(nUnsent), nMaxChunk);
+                    nBytes = std::min<size_t>(nUnsent, nMaxChunk);
                     if(pSSL && m_nTLSRetrySize != 0)
                         nBytes = static_cast<uint32_t>(m_nTLSRetrySize);
                 }
