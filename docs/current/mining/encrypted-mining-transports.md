@@ -3,7 +3,7 @@
 | Transport | Status | Server identity |
 | --- | --- | --- |
 | Native mining TLS | Configurable for isolated lab testing only. Stream handling and sustained mining are not validated for deployment. | A PEM certificate and matching private key; the miner verifies the certificate chain and server name or IP. Optional mutual TLS also verifies miner certificates. |
-| Mining Noise v1 | Library and interoperability harness only. There is no live Noise listener, port, or configuration switch in Core or NexusMiner. | A persistent X25519 mining key. A verified public key is mandatory on Windows; Unix also supports first-use pinning. No certificates. |
+| Mining Noise v1 | Experimental, opt-in Core listener on native 64-bit Linux. The companion NexusMiner socket integration is still required for live mining. | A persistent X25519 mining key. A verified public key is mandatory on Windows; Unix also supports first-use pinning. No certificates. |
 
 For remote mining today, use a trusted VPN or other authenticated encrypted
 tunnel and restrict the mining listener to the trusted network. Do not expose
@@ -104,7 +104,15 @@ sockets or exercise real jobs. Run the Rust tests separately with
 `cargo test --locked --manifest-path src/LLP/mining-noise/Cargo.toml` from the
 LLL-TAO checkout.
 
-### Requirements for wiring Noise to mining sockets
+### Experimental node listener and socket integration
+
+For node-side testing on native 64-bit Linux, build with
+`make -f makefile.cli MINING_NOISE=1` and set `mining=1` and `miningnoise=1` in
+`nexus.conf`. Noise takes over both configured plaintext mining ports without
+a plaintext fallback and cannot be combined with `miningssl`. The node stores
+its identity at `mining-noise/identity.key` under its network data directory.
+See the [crate README](../../../src/LLP/mining-noise/README.md) for the node
+socket tests.
 
 1. **Node startup:** Call `nexus_mining_noise_identity_load` once with a
    persistent key path in a private application directory. On Unix, the key
@@ -137,5 +145,5 @@ LLL-TAO checkout.
    handshake sizes, record limits, and buffer and handle lifetimes.
 4. **Before deployment:** Validate both mining lanes with real jobs and
    submissions, reconnects, sustained mining, and failure under backpressure.
-   Until the socket integration lands, there is nothing to enable in
-   `nexus.conf` or the miner's config for Noise.
+   This requires the companion miner's live socket integration; the
+   interoperability harness alone does not validate deployment.

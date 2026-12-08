@@ -1165,6 +1165,16 @@ namespace LLP
                     else if(UsesPeerTLS() && fSSL)
                         pContext = PeerTLS::Context();
                     Socket sockNew(hSocket, addr, fSSL, pContext);
+                    if constexpr (is_miner_protocol_v<ProtocolType>)
+                    {
+                        if(!fSSL && config::GetBoolArg("-miningnoise", false)
+                           && !sockNew.EnableMiningNoise(std::is_same_v<ProtocolType, StatelessMinerConnection>))
+                        {
+                            debug::error(FUNCTION, "Unable to initialize mining Noise for ", addr.ToString());
+                            sockNew.Close();
+                            continue;
+                        }
+                    }
 
                     /* Enable TCP keepalive on accepted connections ONLY for non-mining
                      * protocols.  Mining connections rely exclusively on the application-

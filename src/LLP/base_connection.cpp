@@ -287,6 +287,8 @@ namespace LLP
 
         /* Get the bytes of the packet. */
         const std::vector<uint8_t> vBytes = PACKET.GetBytes();
+        const uint64_t nWireSize = WriteWireSize(vBytes.size());
+        const uint64_t nBufferedAfterWrite = Buffered() + nWireSize;
 
         /* Reserve space for critical control messages (keepalive ACK, session
          * status, round state).  Proportional to buffer size: 1% of max,
@@ -295,8 +297,8 @@ namespace LLP
         const uint64_t nReserve = std::max(uint64_t(1024), nMaxSendBuffer / 100);
 
         /* Stop sending packets if send buffer is full. */
-        if(Buffered() + vBytes.size() + nReserve < nMaxSendBuffer
-        || (fBufferFull.load() && Buffered() + vBytes.size() < nMaxSendBuffer)) //catch for critical messages (< reserve)
+        if(nBufferedAfterWrite + nReserve < nMaxSendBuffer
+        || (fBufferFull.load() && nBufferedAfterWrite < nMaxSendBuffer)) //catch for critical messages (< reserve)
         {
             if(fnMaySend && !fnMaySend())
                 return false;
@@ -327,12 +329,12 @@ namespace LLP
             if(IsTimeoutExempt())
             {
                 debug::log(0, NODE, "WARNING: Socket buffer full — packet DROPPED for authenticated miner."
-                    " Packet size: ", vBytes.size(), " bytes.  Buffered: ", Buffered(),
+                    " Packet wire size: ", nWireSize, " bytes.  Buffered: ", Buffered(),
                     " bytes.  MaxSendBuffer: ", nMaxSendBuffer, " bytes");
             }
             else
             {
-                debug::log(4, NODE, "Socket buffer full. Packet size: ", vBytes.size(), " bytes.  Buffered: ", Buffered(), " bytes");
+                debug::log(4, NODE, "Socket buffer full. Packet wire size: ", nWireSize, " bytes.  Buffered: ", Buffered(), " bytes");
             }
 
             /* set buffer to full */

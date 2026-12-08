@@ -22,6 +22,7 @@ ________________________________________________________________________________
 #include <cstdint>
 #include <mutex>
 #include <atomic>
+#include <memory>
 
 
 typedef struct ssl_st SSL;
@@ -29,6 +30,7 @@ typedef struct ssl_ctx_st SSL_CTX;
 
 namespace LLP
 {
+    class MiningNoiseSocket;
 
     /** Max send buffer size. **/
     const uint64_t MAX_SEND_BUFFER = 17 * 1024 * 1024; //17MB max send buffer
@@ -50,8 +52,15 @@ namespace LLP
 
         /* SSL object */
         SSL* pSSL;
+        std::shared_ptr<MiningNoiseSocket> miningNoise;
+
+        int32_t ReadNoise(void* data, size_t size);
+        int32_t WriteWire(const std::vector<uint8_t>& data, size_t size);
 
     protected:
+
+        /** Size charged to the send buffer (including Noise record overhead). **/
+        uint64_t WriteWireSize(size_t nBytes) const;
 
         /** Mutex to protect buffered data. **/
         mutable std::mutex ADDRESS_MUTEX;
@@ -184,8 +193,16 @@ namespace LLP
          **/
         int32_t Available() const;
 
-        /** OpenSSL may retain complete or partial records after the fd drains. **/
-        bool TLSBuffered() const;
+        /** A secure transport may retain readable bytes after the fd drains. **/
+        bool ReadBuffered() const;
+        bool HasBufferedTransport() const;
+
+        bool EnableMiningNoise(bool stateless);
+        enum class NoiseReadiness { Ready, Waiting, ReplySent, Failed };
+        NoiseReadiness AdvanceMiningNoise();
+        enum class NoiseHealth { Healthy, TimedOut, Failed };
+        NoiseHealth MiningNoiseHealth() const;
+        bool HasPartialMiningNoiseRecord() const;
 
         uint64_t ReceivedBytes() const { return nReceivedBytes.load(); }
         bool TLSReadWantsWrite() const { return fTLSReadWantsWrite.load(); }
@@ -239,6 +256,9 @@ namespace LLP
 
         /* Priority is retained for callers, but cannot reorder the byte stream. */
         int32_t Write(const std::vector<uint8_t>& vData, size_t nBytes, bool fPriority);
+
+        /** Send-buffer limit shared by packet admission, Noise writes, and connection health checks. **/
+        virtual uint64_t GetMaxSendBuffer() const;
 
 
         /** Flush

@@ -16,6 +16,7 @@ ________________________________________________________________________________
 #include <LLP/include/global.h>
 #include <LLP/include/graceful_shutdown.h>
 #include <LLP/include/mining_config.h>
+#include <LLP/include/mining_noise_socket.h>
 #include <LLP/include/mining_server_factory.h>
 #include <LLP/include/miner_push_dispatcher.h>
 #include <LLP/include/template_prewarmer.h>
@@ -133,6 +134,20 @@ namespace LLP
         {
             ~ReleaseManagerStart() { fManagersStarting.store(false); }
         } releaseManagerStart;
+
+        if(config::GetBoolArg("-miningnoise", false))
+        {
+            if(!config::GetBoolArg("-mining", false) || config::fClient.load())
+                return debug::error(FUNCTION, "-miningnoise requires -mining=1 on a full node");
+            if(config::GetBoolArg("-miningssl", false) || config::GetBoolArg("-miningsslrequired", false))
+                return debug::error(FUNCTION, "Select either -miningnoise or the operator-configured mining TLS mode");
+            if(!MiningNoiseSocket::Supported())
+                return debug::error(FUNCTION, "This binary does not support mining Noise; build with MINING_NOISE=1 on Linux");
+            const int error = MiningNoiseSocket::Initialize(config::GetDataDir());
+            if(error != 0)
+                return debug::error(FUNCTION, "Unable to load or create the mining Noise identity (error ", -error, ")");
+            debug::log(0, "Mining Noise enabled on the mining listeners (plaintext mining disabled)");
+        }
 
         /* Initialize the underlying network resources such as sockets, etc */
         if(!NetworkInitialize())

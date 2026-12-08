@@ -146,7 +146,7 @@ namespace LLP
 
         /** Default Constructor. **/
         DataThread(const uint32_t nID, const bool ffDDOSIn, const uint32_t rScore, const uint32_t cScore,
-                                 const uint32_t nTimeout, const bool fMeter = false);
+                                 const uint32_t nTimeout, const bool fMeter = false, const bool fUseEpoll = true);
 
 
         /** Default Destructor. **/

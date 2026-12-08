@@ -14,11 +14,14 @@ ________________________________________________________________________________
 #include <string>
 #include <vector>
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
 #include <cstring>
+#include <limits>
 #include <stdio.h>
 
 #include <LLP/include/network.h>
+#include <LLP/include/mining_noise_socket.h>
 #include <LLP/include/tcp_keepalive.h>
 #include <LLP/templates/socket.h>
 
@@ -129,6 +132,7 @@ namespace LLP
     : pollfd             (socket)
     , SOCKET_MUTEX       ( )
     , pSSL(nullptr)
+    , miningNoise        (socket.miningNoise)
     , ADDRESS_MUTEX      ( )
     , nLastSend          (socket.nLastSend.load())
     , nLastRecv          (socket.nLastRecv.load())
@@ -694,14 +698,93 @@ namespace LLP
             if(nAvailable == 0 && (SSL_has_pending(pSSL) || fTLSReadWantsWrite.load()))
                 nAvailable = 1;
         }
+        else if(miningNoise)
+            nAvailable = std::max<size_t>(nAvailable, miningNoise->BufferedPlaintext());
 
         return nAvailable;
     }
 
-    bool Socket::TLSBuffered() const
+    bool Socket::ReadBuffered() const
     {
         RECURSIVE(SOCKET_MUTEX);
-        return pSSL && (nTLSReadOffset < nTLSReadSize || SSL_has_pending(pSSL));
+        return (pSSL && (nTLSReadOffset < nTLSReadSize || SSL_has_pending(pSSL)))
+            || (miningNoise && miningNoise->BufferedPlaintext() != 0);
+    }
+
+    bool Socket::HasBufferedTransport() const
+    {
+        RECURSIVE(SOCKET_MUTEX);
+        return miningNoise || (pSSL && SSL_is_init_finished(pSSL));
+    }
+
+    bool Socket::EnableMiningNoise(bool stateless)
+    {
+        RECURSIVE(SOCKET_MUTEX);
+        if(pSSL || miningNoise)
+            return false;
+        miningNoise = MiningNoiseSocket::Create(stateless);
+        return static_cast<bool>(miningNoise);
+    }
+
+    Socket::NoiseReadiness Socket::AdvanceMiningNoise()
+    {
+        RECURSIVE(SOCKET_MUTEX);
+        if(!miningNoise)
+            return NoiseReadiness::Ready;
+        if(miningNoise->Failed())
+            return NoiseReadiness::Failed;
+        if(!miningNoise->Pending())
+            return NoiseReadiness::Ready;
+
+        std::vector<uint8_t> reply;
+        const int status = miningNoise->ReceiveHello(fd, reply);
+        if(status == 0)
+            return NoiseReadiness::Waiting;
+        if(status < 0 || WriteWire(reply, reply.size()) < 0)
+        {
+            if(status < 0)
+                nError.store(-status);
+            miningNoise->Fail();
+            debug::log(2, FUNCTION, "mining Noise handshake failed for ", addr.ToString(), ": ", Error());
+            return NoiseReadiness::Failed;
+        }
+        return NoiseReadiness::ReplySent;
+    }
+
+    Socket::NoiseHealth Socket::MiningNoiseHealth() const
+    {
+        RECURSIVE(SOCKET_MUTEX);
+        if(miningNoise && miningNoise->Failed())
+            return NoiseHealth::Failed;
+        if(miningNoise && miningNoise->Expired())
+            return NoiseHealth::TimedOut;
+        return NoiseHealth::Healthy;
+    }
+
+    bool Socket::HasPartialMiningNoiseRecord() const
+    {
+        RECURSIVE(SOCKET_MUTEX);
+        return miningNoise && miningNoise->PartialRecordBytes() != 0;
+    }
+
+    int32_t Socket::ReadNoise(void* data, size_t size)
+    {
+        if(miningNoise->Failed())
+            return -1;
+        const size_t nPartialBefore = miningNoise->PartialRecordBytes();
+        const int received = miningNoise->Read(fd, data, size);
+        if(received < 0)
+        {
+            nError.store(-received);
+            miningNoise->Fail();
+            debug::log(2, FUNCTION, "mining Noise read failed for ", addr.ToString(), ": ", Error());
+            return -1;
+        }
+        if(received > 0)
+            nReceivedBytes.fetch_add(static_cast<uint64_t>(received));
+        if(received > 0 || miningNoise->PartialRecordBytes() > nPartialBefore)
+            nLastRecv = runtime::timestamp(true);
+        return received;
     }
 
     int32_t Socket::ReadTLS(void* pData, size_t nBytes)
@@ -782,6 +865,7 @@ namespace LLP
         }
 
         fd = INVALID_SOCKET;
+        miningNoise.reset();
         nTLSReadOffset = 0;
         nTLSReadSize = 0;
         fTLSReadWantsWrite.store(false);
@@ -794,8 +878,12 @@ namespace LLP
         RECURSIVE(SOCKET_MUTEX);
 
         /* Reset the error status */
+        if(miningNoise && miningNoise->Failed())
+            return -1;
         nError.store(0);
 
+        if(miningNoise)
+            return ReadNoise(vData.data(), nBytes);
         if(pSSL)
             return ReadTLS(vData.data(), nBytes);
 
@@ -827,8 +915,12 @@ namespace LLP
         RECURSIVE(SOCKET_MUTEX);
 
         /* Reset the error status */
+        if(miningNoise && miningNoise->Failed())
+            return -1;
         nError.store(0);
 
+        if(miningNoise)
+            return ReadNoise(vData.data(), nBytes);
         if(pSSL)
             return ReadTLS(vData.data(), nBytes);
 
@@ -854,6 +946,18 @@ namespace LLP
     }
 
 
+    uint64_t Socket::WriteWireSize(size_t nBytes) const
+    {
+        RECURSIVE(SOCKET_MUTEX);
+        return miningNoise ? miningNoise->WireSize(nBytes) : nBytes;
+    }
+
+    uint64_t Socket::GetMaxSendBuffer() const
+    {
+        return config::GetArg("-maxsendbuffer", MAX_SEND_BUFFER);
+    }
+
+
     /* Write data into the socket buffer non-blocking */
     int32_t Socket::Write(const std::vector<uint8_t>& vData, size_t nBytes)
     {
@@ -863,6 +967,52 @@ namespace LLP
 
     /* Write data into the socket buffer non-blocking */
     int32_t Socket::Write(const std::vector<uint8_t>& vData, size_t nBytes, bool /* fPriority */)
+    {
+        RECURSIVE(SOCKET_MUTEX);
+        if(!miningNoise)
+            return WriteWire(vData, nBytes);
+        if(miningNoise->Failed())
+            return -1;
+        if(miningNoise->Pending() || nBytes != vData.size())
+        {
+            nError.store(EPROTO);
+            miningNoise->Fail();
+            debug::log(1, FUNCTION, "invalid mining Noise write for ", addr.ToString());
+            return -1;
+        }
+        if(nBytes == 0)
+            return 0;
+
+        const uint64_t nLimit = GetMaxSendBuffer();
+        const uint64_t nQueued = Buffered();
+        const uint64_t nWireSize = miningNoise->WireSize(nBytes);
+        if(nQueued > nLimit || nWireSize > nLimit - nQueued
+           || nWireSize > static_cast<uint64_t>(std::numeric_limits<int32_t>::max()))
+        {
+            debug::log(1, FUNCTION, "mining Noise output limit reached for ", addr.ToString());
+            return -1;
+        }
+
+        std::vector<uint8_t> wire;
+        if(!miningNoise->Seal(vData.data(), nBytes, wire))
+        {
+            nError.store(EPROTO);
+            miningNoise->Fail();
+            debug::log(1, FUNCTION, "mining Noise encryption failed for ", addr.ToString());
+            return -1;
+        }
+
+        // Only ciphertext reaches the ordinary ordered overflow buffer.
+        if(WriteWire(wire, wire.size()) < 0)
+        {
+            miningNoise->Fail();
+            return -1;
+        }
+        return static_cast<int32_t>(nBytes);
+    }
+
+
+    int32_t Socket::WriteWire(const std::vector<uint8_t>& vData, size_t nBytes)
     {
         int32_t nSent = 0;
 
@@ -875,8 +1025,6 @@ namespace LLP
          * single-section approach is safer for any future transport and removes
          * a redundant lock acquisition on the common (empty buffer) path. */
         {
-            RECURSIVE(SOCKET_MUTEX);
-
             /* Must be called only while holding SOCKET_MUTEX. */
             auto bufferedBytes = [this]() -> size_t
             {
@@ -1081,7 +1229,7 @@ namespace LLP
                 const size_t nUnsent = vBuffer.size() - m_nFlushOffset;
                 if(nUnsent > 0)
                 {
-                    nBytes = std::min<uint32_t>(static_cast<uint32_t>(nUnsent), nMaxChunk);
+                    nBytes = std::min<size_t>(nUnsent, nMaxChunk);
                     if(pSSL && m_nTLSRetrySize != 0)
                         nBytes = static_cast<uint32_t>(m_nTLSRetrySize);
                 }
