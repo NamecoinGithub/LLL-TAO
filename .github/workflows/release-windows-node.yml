@@ -95,7 +95,7 @@ jobs:
           name="nexus-node-5.1.7-rc6-build5-${{ matrix.platform }}"
           mkdir -p "dist/$name/third-party-licenses"
           cp nexus LICENSE docs/release/node/README.md "dist/$name/"
-          cp config/nexus.conf.windows-localhost-mining "dist/$name/nexus.conf.example"
+          cp config/nexus.conf.localhost-mining "dist/$name/nexus.conf.example"
           cp docs/current/mining/encrypted-mining-transports.md "dist/$name/"
           git rev-parse HEAD > "dist/$name/SOURCE_COMMIT.txt"
           if [[ "$RUNNER_OS" == Linux ]]; then
@@ -188,7 +188,10 @@ jobs:
       - name: Package portable ZIP
         env:
           VERSION: ${{ inputs.version || '5.1.7-rc6-build5' }}
-        run: scripts/package-windows-node-release.sh release/nexus.exe
+        run: |
+          scripts/package-windows-node-release.sh release/nexus.exe
+          safe_version="$(printf '%s' "$VERSION" | tr -c 'A-Za-z0-9._-' '-')"
+          test -f "dist/nexus-node-windows-x86_64-$safe_version/third-party-licenses/db/LICENSE"
 
       - name: Upload portable ZIP
         uses: actions/upload-artifact@v4

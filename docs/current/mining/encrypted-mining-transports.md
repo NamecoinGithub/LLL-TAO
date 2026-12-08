@@ -159,8 +159,11 @@ The node stores its persistent private identity in
 to the node account and have no group/other access. Protect and back up this
 file. The miner stores endpoint-specific pins under `$HOME/.nexusminer-noise`.
 The first connection uses trust on first use: a remote attacker can intercept
-it. Enroll over a trusted connection and independently compare the logged
-public key with the node operator; a VPN is recommended for remote testing.
+it. On initial local enrollment, record the public key logged by a miner
+connecting over loopback on the node itself; compare that value over a trusted
+channel with the remote miner's first-use key. A VPN is recommended for remote
+testing. This verifies initial trust only when the node and local machine are
+themselves trusted.
 Never publish the node's private identity or Falcon private key.
 
 A changed identity causes the miner to reject the connection; do not blindly

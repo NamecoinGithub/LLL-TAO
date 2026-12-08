@@ -85,6 +85,16 @@ copy_runtime_dlls() {
 
 copy_runtime_dlls
 
+if [ -n "${MINGW_PREFIX:-}" ] && [ -d "${MINGW_PREFIX}/share/licenses" ]; then
+    mkdir -p "${STAGE_DIR}/third-party-licenses"
+    for package in db gcc-libs libgcc 'libstdc++' libwinpthread openssl zlib; do
+        if [ -d "${MINGW_PREFIX}/share/licenses/${package}" ]; then
+            cp -R "${MINGW_PREFIX}/share/licenses/${package}" "${STAGE_DIR}/third-party-licenses/"
+        fi
+    done
+    pacman -Q > "${STAGE_DIR}/MSYS2_PACKAGES.txt"
+fi
+
 (
     cd "${STAGE_DIR}"
     find . -type f ! -name SHA256SUMS.txt -print0 \
