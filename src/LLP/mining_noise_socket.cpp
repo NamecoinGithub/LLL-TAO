@@ -22,8 +22,8 @@ namespace LLP
         constexpr size_t OVERHEAD = PREFIX + NEXUS_NOISE_TAG_BYTES;
         constexpr size_t MAX_PLAIN = NEXUS_NOISE_MAX_PLAINTEXT;
 
-        std::unique_ptr<NexusMiningNoiseIdentity, decltype(&nexus_mining_noise_free_identity)>
-            identity(nullptr, nexus_mining_noise_free_identity);
+        std::unique_ptr<NexusMiningNoiseIdentity, decltype(&nexus_mining_noise_identity_free)>
+            identity(nullptr, nexus_mining_noise_identity_free);
 
         int Fill(int fd, uint8_t* data, size_t end, size_t& offset)
         {
@@ -156,7 +156,7 @@ namespace LLP
             return -EACCES;
 
         NexusMiningNoiseIdentity* loaded = nullptr;
-        if(nexus_mining_noise_load_identity((dir + "/identity.key").c_str(), &loaded) != 0)
+        if(nexus_mining_noise_identity_load((dir + "/identity.key").c_str(), &loaded) != 0)
             return -EIO;
         identity.reset(loaded);
         return 0;
@@ -167,8 +167,8 @@ namespace LLP
         if(!identity)
             return {};
         NexusMiningNoise* session = nullptr;
-        if(nexus_mining_noise_responder(stateless ? NEXUS_NOISE_STATELESS : NEXUS_NOISE_LEGACY,
-                                        identity.get(), &session) != 0)
+        if(nexus_mining_noise_server_from_identity(stateless ? NEXUS_NOISE_STATELESS : NEXUS_NOISE_LEGACY,
+                                                   identity.get(), &session) != 0)
             return {};
         return std::make_shared<Session>(session);
     }

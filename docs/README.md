@@ -70,6 +70,7 @@ This directory contains the active Nexus node documentation. Historical notes an
 
 - [Stateless mining protocol](current/mining/stateless-protocol.md)
 - [Mining server architecture](current/mining/mining-server.md)
+- [Encrypted mining transports: TLS and Noise](current/mining/encrypted-mining-transports.md)
 - [Mining lanes cheat sheet](current/mining/mining-lanes-cheat-sheet.md)
 - [Mining notification diagnostics](current/mining/mining-notification-diagnostics.md)
 - [Mining server troubleshooting](current/troubleshooting/mining-server-issues.md)

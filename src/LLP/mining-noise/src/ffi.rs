@@ -1,14 +1,8 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
-use crate::{
-    load_or_create_server_key, verify_or_pin_server, EncryptedPacketSizes as Sizes, Error, Lane,
-    MiningNoise, KEY_BYTES,
-};
+use crate::{EncryptedPacketSizes as Sizes, Error, Lane, MiningNoise, ServerIdentity, KEY_BYTES};
 use std::ffi::{c_char, CStr};
 use std::path::Path;
-use zeroize::Zeroizing;
-
-type Identity = Zeroizing<[u8; KEY_BYTES]>;
 
 const ARGUMENT: i32 = -1;
 
@@ -64,33 +58,9 @@ pub unsafe extern "C" fn nexus_mining_noise_client(value: u8, out: *mut *mut Min
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn nexus_mining_noise_server(
-    value: u8,
+pub unsafe extern "C" fn nexus_mining_noise_identity_load(
     key_file: *const c_char,
-    out: *mut *mut MiningNoise,
-) -> i32 {
-    if out.is_null() {
-        return ARGUMENT;
-    }
-    unsafe { out.write(std::ptr::null_mut()) };
-    let (Some(lane), Some(path)) = (lane(value), unsafe { path(key_file) }) else {
-        return ARGUMENT;
-    };
-    let session = load_or_create_server_key(path).and_then(|key| MiningNoise::server(lane, &key));
-    unsafe { create(out, session) }
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn nexus_mining_noise_free(noise: *mut MiningNoise) {
-    if !noise.is_null() {
-        drop(unsafe { Box::from_raw(noise) });
-    }
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn nexus_mining_noise_load_identity(
-    key_file: *const c_char,
-    out: *mut *mut Identity,
+    out: *mut *mut ServerIdentity,
 ) -> i32 {
     if out.is_null() {
         return ARGUMENT;
@@ -99,9 +69,9 @@ pub unsafe extern "C" fn nexus_mining_noise_load_identity(
     let Some(path) = (unsafe { path(key_file) }) else {
         return ARGUMENT;
     };
-    match load_or_create_server_key(path) {
-        Ok(key) => {
-            unsafe { out.write(Box::into_raw(Box::new(key))) };
+    match ServerIdentity::load_or_create(path) {
+        Ok(identity) => {
+            unsafe { out.write(Box::into_raw(Box::new(identity))) };
             0
         }
         Err(err) => status(err),
@@ -109,26 +79,44 @@ pub unsafe extern "C" fn nexus_mining_noise_load_identity(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn nexus_mining_noise_free_identity(identity: *mut Identity) {
+pub unsafe extern "C" fn nexus_mining_noise_identity_public_key(
+    identity: *const ServerIdentity,
+    out: *mut [u8; KEY_BYTES],
+) -> i32 {
+    let (Some(identity), false) = (unsafe { identity.as_ref() }, out.is_null()) else {
+        return ARGUMENT;
+    };
+    unsafe { copy(Ok(*identity.public_key()), out) }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nexus_mining_noise_identity_free(identity: *mut ServerIdentity) {
     if !identity.is_null() {
         drop(unsafe { Box::from_raw(identity) });
     }
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn nexus_mining_noise_responder(
+pub unsafe extern "C" fn nexus_mining_noise_server_from_identity(
     value: u8,
-    identity: *const Identity,
+    identity: *const ServerIdentity,
     out: *mut *mut MiningNoise,
 ) -> i32 {
     if out.is_null() {
         return ARGUMENT;
     }
     unsafe { out.write(std::ptr::null_mut()) };
-    let (Some(lane), Some(key)) = (lane(value), unsafe { identity.as_ref() }) else {
+    let (Some(lane), Some(identity)) = (lane(value), unsafe { identity.as_ref() }) else {
         return ARGUMENT;
     };
-    unsafe { create(out, MiningNoise::server(lane, key)) }
+    unsafe { create(out, MiningNoise::server(lane, identity)) }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nexus_mining_noise_free(noise: *mut MiningNoise) {
+    if !noise.is_null() {
+        drop(unsafe { Box::from_raw(noise) });
+    }
 }
 
 unsafe fn copy<const N: usize>(result: Result<[u8; N], Error>, out: *mut [u8; N]) -> i32 {
@@ -193,20 +181,10 @@ pub unsafe extern "C" fn nexus_mining_noise_client_pin(
     let (Some(noise), Some(path)) = (unsafe { noise.as_mut() }, unsafe { path(pin_file) }) else {
         return ARGUMENT;
     };
-    // On any pin or storage error the session never becomes usable.
-    let crate::State::AwaitingTrust(_, key) = noise.state else {
-        return status(Error::State);
-    };
-    match verify_or_pin_server(path, &key, unsafe { required.as_ref() }) {
-        Ok(first) => noise
-            .trust_server(&key)
-            .map(|()| i32::from(first))
-            .unwrap_or_else(status),
-        Err(err) => {
-            noise.state = crate::State::Failed;
-            status(err)
-        }
-    }
+    noise
+        .pin_server(path, unsafe { required.as_ref() })
+        .map(i32::from)
+        .unwrap_or_else(status)
 }
 
 #[no_mangle]
@@ -227,6 +205,7 @@ unsafe fn transform(
     size: usize,
     out: *mut u8,
     capacity: usize,
+    output_bound: usize,
     operation: RecordOperation,
 ) -> i32 {
     let Some(noise) = (unsafe { noise.as_mut() }) else {
@@ -235,7 +214,7 @@ unsafe fn transform(
     if data.is_null() || out.is_null() || size > isize::MAX as usize {
         return ARGUMENT;
     }
-    let capacity = capacity.min(Sizes::MAX_RECORD);
+    let capacity = capacity.min(output_bound);
     let data = unsafe { std::slice::from_raw_parts(data, size) };
     unsafe { out.write_bytes(0, capacity) };
     let out = unsafe { std::slice::from_raw_parts_mut(out, capacity) };
@@ -252,7 +231,22 @@ pub unsafe extern "C" fn nexus_mining_noise_seal(
     out: *mut u8,
     capacity: usize,
 ) -> i32 {
-    unsafe { transform(noise, data, size, out, capacity, MiningNoise::seal) }
+    let output_bound = if (1..=Sizes::MAX_PLAINTEXT).contains(&size) {
+        size + Sizes::OVERHEAD
+    } else {
+        0
+    };
+    unsafe {
+        transform(
+            noise,
+            data,
+            size,
+            out,
+            capacity,
+            output_bound,
+            MiningNoise::seal,
+        )
+    }
 }
 
 #[no_mangle]
@@ -263,5 +257,69 @@ pub unsafe extern "C" fn nexus_mining_noise_open(
     out: *mut u8,
     capacity: usize,
 ) -> i32 {
-    unsafe { transform(noise, data, size, out, capacity, MiningNoise::open) }
+    let output_bound = if size <= Sizes::MAX_RECORD {
+        size.saturating_sub(Sizes::OVERHEAD)
+    } else {
+        0
+    };
+    unsafe {
+        transform(
+            noise,
+            data,
+            size,
+            out,
+            capacity,
+            output_bound,
+            MiningNoise::open,
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ffi_record_operations_leave_unused_output_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let identity = ServerIdentity::load_or_create(&dir.path().join("node.key")).unwrap();
+        let mut sender = MiningNoise::client(Lane::Legacy).unwrap();
+        let mut receiver = MiningNoise::server(Lane::Legacy, &identity).unwrap();
+        let client_hello = sender.client_hello().unwrap();
+        let server_hello = receiver.server_hello(&client_hello).unwrap();
+        let key = sender.client_finish(&server_hello).unwrap();
+        sender.trust_server(&key).unwrap();
+
+        let payload = b"LL";
+        let mut record = [0xa5; Sizes::MAX_RECORD];
+        let n = unsafe {
+            nexus_mining_noise_seal(
+                &mut sender,
+                payload.as_ptr(),
+                payload.len(),
+                record.as_mut_ptr(),
+                record.len(),
+            )
+        };
+        assert_eq!(n, (payload.len() + Sizes::OVERHEAD) as i32);
+        assert!(record[n as usize..].iter().all(|&byte| byte == 0xa5));
+
+        let mut plain = [0xa5; Sizes::MAX_PLAINTEXT];
+        let mut open = |plain: &mut [u8]| unsafe {
+            nexus_mining_noise_open(
+                &mut receiver,
+                record.as_ptr(),
+                n as usize,
+                plain.as_mut_ptr(),
+                plain.len(),
+            )
+        };
+        assert_eq!(open(&mut plain), payload.len() as i32);
+        assert_eq!(&plain[..payload.len()], payload);
+        assert!(plain[payload.len()..].iter().all(|&byte| byte == 0xa5));
+
+        assert_eq!(open(&mut plain), status(Error::Crypto));
+        assert_eq!(&plain[..payload.len()], &[0; 2]);
+        assert!(plain[payload.len()..].iter().all(|&byte| byte == 0xa5));
+    }
 }
