@@ -165,6 +165,21 @@ miningthreads=8
 
 ---
 
+### `miningnoise`
+
+**Type:** Integer (0 or 1)
+
+**Default:** `0`
+
+**Description:** Enable the experimental Noise transport on both regular
+mining listeners. Requires a native 64-bit Linux node built with
+`MINING_NOISE=1`, `mining=1`, and a Noise-enabled miner. Plaintext mining is
+disabled and Noise cannot be combined with mining TLS. The node identity and
+first-use miner pins must be protected and verified; see
+[Encrypted mining transports](../current/mining/encrypted-mining-transports.md).
+
+---
+
 ### `miningssl`
 
 **Type:** Integer (0 or 1)
@@ -199,7 +214,7 @@ miningsslrequired=1
 ```
 
 **Security Considerations:**
-- Recommended for public pools
+- Experimental; not ready for deployment or public pools
 - Not required for localhost mining
 - Falcon authentication provides additional session security
 

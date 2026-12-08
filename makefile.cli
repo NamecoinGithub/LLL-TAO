@@ -54,7 +54,8 @@ ifeq (${32BIT}, 1)
 
 else ifeq (${ARM64}, 1)
         BUILD_ARCH=aarch64
-        CXXFLAGS+= -march=native -mtune=native
+        ARM64_FLAGS ?= -march=native -mtune=native
+        CXXFLAGS+= $(ARM64_FLAGS)
 
 else ifeq (${ARM32}, 1)
         BUILD_ARCH=arm
@@ -1136,7 +1137,8 @@ LIBS+= $(OPENSSL_LIB_PATH)/libssl.a \
 
 #Add BDB if wallet is enabled
 ifndef NO_WALLET
-LIBS+= $(BDB_LIB_PATH)/libdb_cxx.a
+BDB_LIBRARY ?= $(BDB_LIB_PATH)/libdb_cxx.a
+LIBS+= $(BDB_LIBRARY)
 endif
 
 

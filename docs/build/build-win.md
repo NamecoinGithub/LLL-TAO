@@ -116,7 +116,7 @@ This will create nexus.exe in the release folder.
 ### `Portable Windows Release ZIP`
 
 For release candidates, prefer the GitHub Actions workflow named
-`Release Windows Node`. It builds `release/nexus.exe` on a Windows-hosted
+`Release node artifacts`. Its Windows job builds `release/nexus.exe` on a Windows-hosted
 MSYS2/MinGW64 runner, packages a portable ZIP, and uploads the ZIP plus its
 SHA-256 checksum as workflow artifacts.
 

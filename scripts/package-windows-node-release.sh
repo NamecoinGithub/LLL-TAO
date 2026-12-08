@@ -32,6 +32,9 @@ mkdir -p "${STAGE_DIR}" "${DIST_DIR}"
 cp "${EXE_PATH}" "${STAGE_DIR}/nexus.exe"
 cp "${REPO_ROOT}/config/nexus.conf.windows-localhost-mining" "${STAGE_DIR}/nexus.conf.example"
 cp "${REPO_ROOT}/docs/release/windows-node/README.md" "${STAGE_DIR}/README.md"
+cp "${REPO_ROOT}/docs/current/mining/encrypted-mining-transports.md" "${STAGE_DIR}/encrypted-mining-transports.md"
+cp "${REPO_ROOT}/LICENSE" "${STAGE_DIR}/LICENSE"
+git -C "${REPO_ROOT}" rev-parse HEAD > "${STAGE_DIR}/SOURCE_COMMIT.txt"
 
 copy_if_missing() {
     local src="$1"

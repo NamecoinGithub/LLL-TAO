@@ -2,6 +2,9 @@
 
 This portable package contains `nexus.exe`, an example localhost mining
 configuration, and dependency DLLs when the build is dynamically linked.
+This Windows build does not support mining Noise. Native mining TLS is
+experimental and not ready for deployment; use a trusted tunnel for remote
+mining.
 
 ## Quick start
 
