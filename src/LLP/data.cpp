@@ -114,6 +114,13 @@ namespace LLP
             return nWait;
         }
 
+        bool CanDrainBufferedRead(const Socket& connection, uint64_t nBytesBefore)
+        {
+            // TLS can report buffered input that still needs more socket I/O.
+            return connection.ReceivedBytes() != nBytesBefore
+                && connection.ReadBuffered() && !connection.TLSReadWantsWrite();
+        }
+
         template <class ProtocolType>
         bool HasPartialInput(const ProtocolType& connection)
         {
@@ -405,6 +412,7 @@ namespace LLP
         /* Cache sleep time if applicable. */
         const uint32_t nSleep = config::GetArg("-llpsleep", 0);
         const uint32_t nWait  = config::GetArg("-llpwait", 1);
+        constexpr bool fMiningProtocol = is_mining_data_thread_v<ProtocolType>;
 
         /* Poll timeout: mining DataThreads use -miningwait (default 1ms) for
          * low-latency I/O even in the poll() fallback path; non-mining threads
@@ -421,6 +429,7 @@ namespace LLP
          * Windows throws SOCKET_ERROR intermittently if pass CONNECTIONS directly.
          */
         std::vector<pollfd> POLLFDS;
+        bool fBufferedReadReady = false;
 
         /* The main connection handler loop. */
         while(!fDestruct.load() && !config::fShutdown.load())
@@ -501,11 +510,12 @@ namespace LLP
                 }
             }
 
-            /* Poll the sockets. */
+            /* Collect kernel events without delaying already buffered reads. */
+            const int32_t nTimeout = fBufferedReadReady ? 0 : nPollTimeout;
 #ifdef WIN32
-            int32_t nPoll = WSAPoll((pollfd*)&POLLFDS[0], nSize, nPollTimeout);
+            int32_t nPoll = WSAPoll((pollfd*)&POLLFDS[0], nSize, nTimeout);
 #else
-            int32_t nPoll = poll((pollfd*)&POLLFDS[0], nSize, nPollTimeout);
+            int32_t nPoll = poll((pollfd*)&POLLFDS[0], nSize, nTimeout);
 #endif
 
             /* Check poll for available sockets. */
@@ -514,7 +524,7 @@ namespace LLP
                 runtime::sleep(1);
                 continue;
             }
-
+            fBufferedReadReady = false;
 
             /* Per-iteration time budget: record the start so we can break
              * early if ProcessPacket() calls cumulatively exceed the budget.
@@ -523,10 +533,6 @@ namespace LLP
             const uint32_t nTimeBudgetMs = static_cast<uint32_t>(
                 config::GetArg("-llptimebudget",
                     static_cast<int64_t>(DEFAULT_LLP_TIME_BUDGET_MS)));
-
-            constexpr bool fMiningProtocol =
-                std::is_same<ProtocolType, Miner>::value
-                || std::is_same<ProtocolType, StatelessMinerConnection>::value;
 
             /* Check all connections for data and packets. */
             for(uint32_t nIndex = 0; nIndex < nSize; ++nIndex)
@@ -672,6 +678,7 @@ namespace LLP
                     }
 
                     /* Work on Reading a Packet. **/
+                    const uint64_t nBytesBefore = fMiningProtocol ? CONNECTION->ReceivedBytes() : 0;
                     CONNECTION->ReadPacket();
 
                     /* Handle any DDOS Filters. */
@@ -741,6 +748,9 @@ namespace LLP
                             }
                         }
                     }
+
+                    if constexpr (fMiningProtocol)
+                        fBufferedReadReady = fBufferedReadReady || CanDrainBufferedRead(*CONNECTION, nBytesBefore);
                 }
                 catch(const std::exception& e)
                 {
@@ -1467,9 +1477,7 @@ namespace LLP
                             CONNECTION->ResetPacket();
                         }
 
-                        if(CONNECTION->ReceivedBytes() != nBytesBefore
-                           && CONNECTION->ReadBuffered()
-                           && !CONNECTION->TLSReadWantsWrite()
+                        if(CanDrainBufferedRead(*CONNECTION, nBytesBefore)
                            && setTLSReady.insert(CONNECTION.get()).second)
                             vTLSReady.emplace_back(nIndex, CONNECTION);
                     }

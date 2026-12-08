@@ -1331,6 +1331,8 @@ TEST_CASE("Mining data threads drain multiple frames from one Noise record", "[s
 {
     const bool useEpoll = GENERATE(false, true);
     CAPTURE(useEpoll);
+    NoiseTestArg noise("-miningnoise", "1");
+    NoiseTestArg wait("-miningwait", "10000");
     NoisePair pair;
     LLP::Socket accepted(pair.server.fd, LLP::BaseAddress());
     pair.Enable(accepted);
@@ -1343,7 +1345,7 @@ TEST_CASE("Mining data threads drain multiple frames from one Noise record", "[s
     pair.FinishHandshake();
 
     const std::vector<uint8_t> frame{253, 0, 0, 0, 0};
-    constexpr unsigned frameCount = 8;
+    constexpr unsigned frameCount = 16;
     std::vector<uint8_t> batch;
     for(unsigned i = 0; i < frameCount; ++i)
         batch.insert(batch.end(), frame.begin(), frame.end());
@@ -1353,7 +1355,9 @@ TEST_CASE("Mining data threads drain multiple frames from one Noise record", "[s
 
     const auto before = LLP::Miner::REQUESTS.load();
     pair.Send(wire.data(), wire.size());
-    REQUIRE(WaitUntil([&] { return LLP::Miner::REQUESTS.load() >= before + frameCount; }));
+    // One record drains the fd; waiting 250 ms between frames would miss this deadline.
+    REQUIRE(WaitUntil([&] { return LLP::Miner::REQUESTS.load() >= before + frameCount; },
+                      std::chrono::seconds(2)));
     REQUIRE(LLP::Miner::REQUESTS.load() == before + frameCount);
     REQUIRE(connection->ReceivedBytes() == batch.size());
     REQUIRE(connection->Available() == 0);

@@ -16,6 +16,7 @@ live NexusMiner connection still needs the companion socket integration.
 
 The node caps socket waits at 250 ms in Noise mode, even with a longer or
 indefinite `miningwait`, so it can check the five-second handshake deadline.
+Buffered plaintext is drained without waiting for more socket input.
 After the handshake, incomplete records fall under the 30-second partial-packet
 watchdog; receiving more record bytes resets the stall timer.
 
