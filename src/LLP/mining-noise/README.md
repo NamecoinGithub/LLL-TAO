@@ -48,4 +48,5 @@ Run the node socket helper check from the repository root with
 `make -f makefile.cli MINING_NOISE=1 test-mining-noise-socket`.
 For the socket and data-thread integration tests, use a clean checkout or
 clean build, compile with `make -f makefile.cli UNIT_TESTS=1 MINING_NOISE=1`,
-then run `./nexus '[noise]'`.
+then run `test_home="$(mktemp -d)" && HOME="$test_home" ./nexus '[noise]'`.
+Use a fresh isolated HOME for each run; unit-test bootstrap recursively clears its data directory.
