@@ -180,6 +180,10 @@ namespace LLD
         void Initialize();
 
 
+        /** Whether the datachain or keychain has stored records, even if unreadable. **/
+        bool HasStoredRecords() const;
+
+
         /** Exists
          *
          *  Determine if the entry identified by the given key exists.

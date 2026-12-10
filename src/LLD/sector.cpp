@@ -147,6 +147,19 @@ namespace LLD
     }
 
 
+    template<class KeychainType, class CacheType>
+    bool SectorDatabase<KeychainType, CacheType>::HasStoredRecords() const
+    {
+        {
+            SHARED_LOCK(SECTOR_MUTEX);
+            if(nCurrentFile != 0 || nCurrentFileSize != 0)
+                return true;
+        }
+
+        return pSectorKeys->HasUsedBuckets();
+    }
+
+
     /*  Get a record from cache or from disk */
     template<class KeychainType, class CacheType>
     bool SectorDatabase<KeychainType, CacheType>::Get(const std::vector<uint8_t>& vKey, std::vector<uint8_t>& vData)

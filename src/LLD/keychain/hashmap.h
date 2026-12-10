@@ -144,6 +144,10 @@ namespace LLD
         void Initialize();
 
 
+        /** Whether the keychain has any buckets that have held records. **/
+        bool HasUsedBuckets() const;
+
+
         /** Get
          *
          *  Read a key index from the disk hashmaps.

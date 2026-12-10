@@ -1316,21 +1316,45 @@ TEST_CASE("Startup refuses to publish an inconsistent on-disk tip",
     struct Cleanup
     {
         uint1024_t savedBest;
+        const TAO::Ledger::BlockState& genesis;
         uint1024_t block{0};
+        bool restoreGenesis{false};
         ~Cleanup()
         {
+            if(restoreGenesis)
+                LLD::Ledger->WriteBlock(genesis.GetHash(), genesis);
             LLD::Ledger->WriteBestChain(savedBest);
             if(block != 0)
                 LLD::Ledger->EraseBlock(block);
         }
-    } cleanup{savedBest};
+    } cleanup{savedBest, chainGuard.savedGenesis};
 
     uint1024_t badTip = 0x46124;
     REQUIRE_FALSE(LLD::Ledger->HasBlock(badTip));
+    bool hasSavedTip = true;
 
     SECTION("the persisted best block is missing")
     {
         REQUIRE(LLD::Ledger->WriteBestChain(badTip));
+    }
+
+    SECTION("genesis is missing from an existing ledger")
+    {
+        const auto hashGenesis = chainGuard.savedGenesis.GetHash();
+        REQUIRE(LLD::Ledger->HasBlock(hashGenesis));
+        REQUIRE(LLD::Ledger->EraseBlock(hashGenesis));
+        cleanup.restoreGenesis = true;
+
+        SECTION("the saved tip points to a missing block")
+        {
+            REQUIRE(LLD::Ledger->WriteBestChain(badTip));
+        }
+
+        SECTION("the saved tip record is also missing")
+        {
+            REQUIRE(LLD::Ledger->Erase(std::string("hashbestchain")));
+            hasSavedTip = false;
+        }
     }
 
     SECTION("the previous recovery left a dangling successor")
@@ -1353,8 +1377,16 @@ TEST_CASE("Startup refuses to publish an inconsistent on-disk tip",
     CHECK(TAO::Ledger::ChainState::MiningReadiness().epoch == epoch);
 
     uint1024_t persistedBest;
-    REQUIRE(LLD::Ledger->ReadBestChain(persistedBest));
-    CHECK(persistedBest == badTip);
+    if(hasSavedTip)
+    {
+        REQUIRE(LLD::Ledger->ReadBestChain(persistedBest));
+        CHECK(persistedBest == badTip);
+    }
+    else
+        CHECK_FALSE(LLD::Ledger->ReadBestChain(persistedBest));
+
+    if(cleanup.restoreGenesis)
+        CHECK_FALSE(LLD::Ledger->HasBlock(chainGuard.savedGenesis.GetHash()));
 }
 
 

@@ -21,6 +21,7 @@ ________________________________________________________________________________
 #include <Util/include/debug.h>
 #include <Util/include/hex.h>
 
+#include <algorithm>
 #include <iomanip>
 
 namespace LLD
@@ -155,7 +156,14 @@ namespace LLD
     }
 
 
-    /* Read a key index from the disk hashmaps. */
+    bool BinaryHashMap::HasUsedBuckets() const
+    {
+        LOCK(KEY_MUTEX);
+        return std::any_of(hashmap.begin(), hashmap.end(), [](uint16_t nEntries) { return nEntries != 0; });
+    }
+
+
+    /*  Read a key index from the disk hashmaps. */
     void BinaryHashMap::Initialize()
     {
         /* Create directories if they don't exist yet. */
