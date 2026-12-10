@@ -1,7 +1,8 @@
 # Build Nexus on Windows
 
-For a prebuilt CLI, download the Windows ZIP and its checksum from
-[node releases](https://github.com/NamecoinGithub/LLL-TAO/releases).
+For a prebuilt CLI, download the Windows ZIP from
+[node releases](https://github.com/NamecoinGithub/LLL-TAO/releases) and verify
+its SHA-256 against the digest shown for the release asset.
 See the [portable package instructions](../release/windows-node/README.md)
 before running it.
 
