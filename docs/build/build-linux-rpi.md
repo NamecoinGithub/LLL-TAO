@@ -23,7 +23,9 @@ variants, see the [build parameters](build-params-reference.md).
 2. Run `./nexus` in the foreground on the first start. Let it synchronize.
    The current log is `~/.Nexus/log/0.log` on mainnet.
 3. To administer the node from another machine, prefer an SSH session on
-   the Pi for CLI commands, or a trusted tunnel for the Nexus Interface
-   [remote core connection](https://github.com/NamecoinGithub/NexusInterface/blob/Merging/docs/Detail_Document.md).
-   Keep API and legacy RPC local rather than opening them to the Internet.
-   For remote mining, follow the [mining transport guide](../current/mining/encrypted-mining-transports.md).
+   the Pi for CLI commands. Keep API and legacy RPC local rather than
+   opening them to the Internet. If you connect Nexus Interface over a
+   trusted tunnel, use its
+   [connection diagnostics](https://github.com/NamecoinGithub/NexusInterface/blob/Merging/README.md#connection-diagnostics)
+   to check the selected endpoint. For remote mining, follow the
+   [mining transport guide](../current/mining/encrypted-mining-transports.md).
