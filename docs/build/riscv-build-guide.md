@@ -64,7 +64,7 @@ If your distribution does not provide all `:riscv64` development packages, use a
 ## Native build on RISC-V hardware
 
 ```sh
-git clone https://github.com/Nexusoft/LLL-TAO
+git clone --branch NODE5 https://github.com/NamecoinGithub/LLL-TAO.git
 cd LLL-TAO
 make -f makefile.cli RISCV64=1 -j"$(nproc)"
 ```
@@ -86,7 +86,7 @@ make -f makefile.cli RISCV64=1 RISCV_VECTOR=1 -j"$(nproc)"
 Set the RISC-V compiler explicitly and pass the RISC-V library paths when they are not already the defaults on your host:
 
 ```sh
-git clone https://github.com/Nexusoft/LLL-TAO
+git clone --branch NODE5 https://github.com/NamecoinGithub/LLL-TAO.git
 cd LLL-TAO
 
 export CC=riscv64-linux-gnu-gcc

@@ -401,7 +401,6 @@ Example (2% fee, 1 NXS block reward):
 
 - **Documentation:** `/docs` directory
 - **RPC Reference:** [RPC_MINING_ENDPOINTS.md](RPC_MINING_ENDPOINTS.md)
-- **Protocol Spec:** [POOL_DISCOVERY_PROTOCOL.md](POOL_DISCOVERY_PROTOCOL.md)
 
 ### Community
 

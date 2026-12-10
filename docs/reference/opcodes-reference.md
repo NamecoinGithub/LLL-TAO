@@ -970,15 +970,15 @@ Total Size: 1+ bytes (depends on reason length)
 ## Cross-References
 
 ### Miner Perspective
-- [NexusMiner Opcodes Reference](https://github.com/Nexusoft/NexusMiner/blob/main/docs/reference/opcodes-reference.md)
-- [NexusMiner Protocol Flow](https://github.com/Nexusoft/NexusMiner/blob/main/docs/current/mining-protocols/stateless-mining.md)
-- [NexusMiner Authentication](https://github.com/Nexusoft/NexusMiner/blob/main/docs/current/security/falcon-authentication.md)
+- [NexusMiner Opcodes Reference](https://github.com/NamecoinGithub/NexusMiner/blob/MINER/docs/reference/opcodes-reference.md)
+- [NexusMiner Protocol Flow](https://github.com/NamecoinGithub/NexusMiner/blob/MINER/docs/current/mining-protocols/stateless-mining.md)
+- [NexusMiner Authentication](https://github.com/NamecoinGithub/NexusMiner/blob/MINER/docs/current/authentication/falcon-keygen-guide.md)
 
 ### Node Documentation
 - [Stateless Mining Protocol](../current/mining/stateless-protocol.md)
 - [Mining Server Architecture](../current/mining/mining-server.md)
-- [Template Generation](../current/mining/template-generation.md)
-- [Push Notifications](../current/mining/push-notifications.md)
+- [Template Generation](../current/mining/stateless-protocol.md#template-generation)
+- [Push Notifications](../current/mining/push-refresh-loop.md)
 - [Falcon Verification](../current/authentication/falcon-verification.md)
 - [Node Configuration Reference](nexus.conf.md)
 
@@ -1000,4 +1000,4 @@ Total Size: 1+ bytes (depends on reason length)
 
 ---
 
-*This reference documents all opcodes from the node's perspective. For the miner's perspective, see the [NexusMiner Opcodes Reference](https://github.com/Nexusoft/NexusMiner/blob/main/docs/reference/opcodes-reference.md).*
+*For the miner's perspective, see the [NexusMiner Opcodes Reference](https://github.com/NamecoinGithub/NexusMiner/blob/MINER/docs/reference/opcodes-reference.md).*

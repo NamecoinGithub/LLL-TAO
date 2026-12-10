@@ -4,9 +4,11 @@
 <br />
 
 
-[How to build Android](#Android)
+These are legacy makefile targets, not a supported mobile release recipe for
+`NODE5`. The current release workflow does not build or test them.
 
-[How to build iOS](#iOS)
+- [Android](#android)
+- [iOS](#ios)
 
 Please see param reference to learn about some additional options
 [Build Params Reference](build-params-reference.md)
@@ -38,7 +40,8 @@ Running this command will build an `x86_64` and `aarch64` library and package to
 
 4 params may need to be set to build correctly. `ANDROID_API`,`SDK_LOCATION`,`NDK_LOCATION`,and `HOST_ARCH`. `ANDROID_API` and `HOST_ARCH` may be left alone if they align with your environment. However, `SDK_LOCATION` and `NDK_LOCATION` will need to be set to where you have those applications installed. Both of these params need to be set to the version folder. For best results use the NDK that is installed with the SDK you downloaded.
 
-If you do not want to build both Device and Simulator remove the `buildall` keyword and replace it with `ANDROID_ARCH="foo_bar` and supply the arch you want to build, `x86_64` or `aarch64`.
+To target just one architecture, omit `buildall` and set
+`ANDROID_ARCH=x86_64` or `ANDROID_ARCH=aarch64`.
 
 Unlike iOS, Android is not built statically and must be baked into your project. See CMAKE examples on android or our own nexus-mobile repo for an example.
 
@@ -64,8 +67,9 @@ For ARCH `x86_64` or `arm64` are options, TYPE is either `ios-simulator` or `iph
 
 If you change any of these above values you **must remove the `buildall` keyword**
 
-This makefile will default to iOS version 13.2 but you may need to change this depending on what sdk you downloaded. To do that set `IOS_SDK_VER` to the SDK number. ie `IOS_SDK_VER="13.2"`.
-
-Nexus only supports x64 so you must disable support for armv7 and armv7a in the project's build settings.
+The targets select Xcode's `iPhoneOS.sdk` or `iPhoneSimulator.sdk` and use
+`MIN_OS_VER` for the deployment target. `IOS_SDK_VER` does not select an SDK
+path. The legacy `buildall` target combines an `arm64` device build and
+an `x86_64` simulator build; it does not produce an arm64 simulator slice.
 
 After including the framework into your project you will need to write an entry point c++ file and convert the main objective c file of the app to objective-cpp. This Obj-cpp file will be the interface between the iOS layer and Nexus. See the nexus-mobile repo additional help.

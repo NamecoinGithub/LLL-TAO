@@ -6,9 +6,6 @@ This document provides comprehensive flow diagrams for the Nexus node's stateles
 
 **Document Version:** 2.0 — Unified keepalive format  
 **Last Updated:** 2026-02-26
-
----
-
 ## Complete Protocol Flow
 
 ```mermaid
@@ -434,8 +431,8 @@ flowchart TD
 - [Unified Keepalive Protocol](../current/keepalive-unified-protocol.md) — complete unified keepalive reference with diagrams
 
 **Miner Perspective:**
-- [NexusMiner Flow Diagrams](https://github.com/Nexusoft/NexusMiner/blob/main/docs/reference/Flow-Architecture-Diagram-REF.md)
-- [NexusMiner Protocol Flow](https://github.com/Nexusoft/NexusMiner/blob/main/docs/current/mining-protocols/stateless-mining.md)
+- [NexusMiner Flow Diagrams](https://github.com/NamecoinGithub/NexusMiner/blob/MINER/docs/reference/Flow-Architecture-Diagram-REF.md)
+- [NexusMiner Protocol Flow](https://github.com/NamecoinGithub/NexusMiner/blob/MINER/docs/current/mining-protocols/stateless-mining.md)
 
 ---
 
@@ -482,7 +479,7 @@ flowchart TD
 [28..31] fork_score          (uint32 big-endian; 0=healthy, 1=divergence; 0 if v1 miner or hashes match)
 ```
 
-See: `docs/current/keepalive-unified-protocol.md` for the complete unified protocol reference.
+See the [unified keepalive protocol](../current/keepalive-unified-protocol.md).
 
 ---
 
@@ -490,7 +487,3 @@ See: `docs/current/keepalive-unified-protocol.md` for the complete unified proto
 
 **Document Version:** 2.0 — Unified keepalive format  
 **Last Updated:** 2026-02-26
-
----
-
-*These diagrams represent the node's perspective. For miner-side diagrams, see [NexusMiner documentation](https://github.com/Nexusoft/NexusMiner/blob/main/docs/reference/Flow-Architecture-Diagram-REF.md).*

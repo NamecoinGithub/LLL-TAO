@@ -6,12 +6,12 @@ This document provides comprehensive C++ architecture diagrams for the unified m
 
 ## Table of Contents
 
-1. [Protocol Lane Architecture](#protocol-lane-architecture)
-2. [MiningContext Structure](#miningcontext-structure)
-3. [Push Notification Flow](#push-notification-flow)
-4. [MinerPushDispatcher Integration](#minerpushdispatcher-integration)
-5. [Connection Initialization](#connection-initialization)
-6. [Lane-Aware Opcode Selection](#lane-aware-opcode-selection)
+1. [Protocol Lane Architecture](#1-protocol-lane-architecture)
+2. [MiningContext Structure](#2-miningcontext-structure)
+3. [Push Notification Flow](#3-push-notification-flow)
+4. [MinerPushDispatcher Integration](#4-minerpushdispatcher-integration)
+5. [Connection Initialization](#5-connection-initialization)
+6. [Lane-Aware Opcode Selection](#6-lane-aware-opcode-selection)
 
 ---
 

@@ -21,19 +21,15 @@ rpcpassword=REPLACE_WITH_SECURE_RANDOM_RPC_PASSWORD
 apiuser=REPLACE_WITH_SECURE_RANDOM_API_USER
 apipassword=REPLACE_WITH_SECURE_RANDOM_API_PASSWORD
 
-# Enable node services.
-server=1
+# These settings control P2P, not mining access.
 listen=1
 maxconnections=16
 
-# Enable both localhost mining lanes used by NexusMiner.
+# Enable both mining lanes used by NexusMiner. Loopback miners need no
+# llpallowip entry. Do not expose the mining ports to untrusted networks.
 mining=1
 miningport=9323
 legacyminingport=8323
-llpallowip=127.0.0.1
-
-# Post-quantum miner authentication.
-falcon=1
 
 # Tune for local PRIME CPU mining tests.
 miningthreads=4
@@ -42,7 +38,6 @@ mininglegacytimeout=300
 
 # Optional local diagnostics.
 verbose=2
-log=1
 
 # For unattended mining against an existing sigchain, uncomment and fill in:
 #autologin=1

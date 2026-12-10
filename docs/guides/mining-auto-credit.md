@@ -73,7 +73,7 @@ MINER_SET_REWARD plaintext  (after AEAD decryption)
                             and binds the resulting register address.
 ```
 
-[rbp]: ../src/LLP/include/reward_binding_payload.h
+[rbp]: ../../src/LLP/include/reward_binding_payload.h
 
 The matching extension in `OP::COINBASE` carries the resolved account address
 on-chain so peers can replay deterministically:
@@ -229,4 +229,4 @@ Lane-level coverage continues to live in
 `tests/unit/LLP/reward_routing.cpp` and
 `tests/unit/LLP/reward_address_protocol.cpp`.
 
-[rbpt]: ../tests/unit/LLP/reward_binding_payload_test.cpp
+[rbpt]: ../../tests/unit/LLP/reward_binding_payload_test.cpp

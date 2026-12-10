@@ -245,13 +245,13 @@ Miner                           Node
 2. **Search logs for flow issues:**
    ```bash
    # Check if notifications are being sent
-   grep "SENDING PUSH NOTIFICATION" debug.log
+   grep "SENDING PUSH NOTIFICATION" ~/.Nexus/log/0.log
    
    # Check if clients are falling back to polling
-   grep "POTENTIAL ISSUE DETECTED" debug.log
+   grep "POTENTIAL ISSUE DETECTED" ~/.Nexus/log/0.log
    
    # Check notification→request timing
-   grep "NOTIFICATION FLOW DETECTED" debug.log
+   grep "NOTIFICATION FLOW DETECTED" ~/.Nexus/log/0.log
    ```
 
 3. **Monitor notification timing:**
