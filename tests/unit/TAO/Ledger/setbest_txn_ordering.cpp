@@ -1304,6 +1304,60 @@ namespace
 } /* anonymous namespace */
 
 
+TEST_CASE("Startup refuses to publish an inconsistent on-disk tip",
+          "[ledger][chainstate][real]")
+{
+    RealCodeLedgerGuard ledgerGuard;
+    ChainStateGuard chainGuard;
+
+    uint1024_t savedBest;
+    REQUIRE(LLD::Ledger->ReadBestChain(savedBest));
+
+    struct Cleanup
+    {
+        uint1024_t savedBest;
+        uint1024_t block{0};
+        ~Cleanup()
+        {
+            LLD::Ledger->WriteBestChain(savedBest);
+            if(block != 0)
+                LLD::Ledger->EraseBlock(block);
+        }
+    } cleanup{savedBest};
+
+    uint1024_t badTip = 0x46124;
+    REQUIRE_FALSE(LLD::Ledger->HasBlock(badTip));
+
+    SECTION("the persisted best block is missing")
+    {
+        REQUIRE(LLD::Ledger->WriteBestChain(badTip));
+    }
+
+    SECTION("the previous recovery left a dangling successor")
+    {
+        auto tip = TAO::Ledger::ChainState::tStateGenesis;
+        tip.hashPrevBlock = tip.GetHash();
+        ++tip.nHeight;
+        tip.hashNextBlock = badTip;
+        badTip = tip.GetHash();
+        REQUIRE_FALSE(LLD::Ledger->HasBlock(badTip));
+        REQUIRE(LLD::Ledger->WriteBlock(badTip, tip));
+        cleanup.block = badTip;
+        REQUIRE(LLD::Ledger->WriteBestChain(badTip));
+    }
+
+    const auto epoch = TAO::Ledger::ChainState::MiningReadiness().epoch;
+    REQUIRE_FALSE(TAO::Ledger::ChainState::Initialize());
+    CHECK(TAO::Ledger::ChainState::hashBestChain.load() == chainGuard.savedBestHash);
+    CHECK(TAO::Ledger::ChainState::tStateBest.load().GetHash() == chainGuard.savedBest.GetHash());
+    CHECK(TAO::Ledger::ChainState::MiningReadiness().epoch == epoch);
+
+    uint1024_t persistedBest;
+    REQUIRE(LLD::Ledger->ReadBestChain(persistedBest));
+    CHECK(persistedBest == badTip);
+}
+
+
 TEST_CASE("Checkpoint hardening preserves an intermediate connected block's timespan boundary",
           "[ledger][setbest_txn][checkpoints][real]")
 {

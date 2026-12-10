@@ -311,35 +311,27 @@ namespace TAO
                 return debug::error(FUNCTION, "failed to create genesis");
 
             /* Read the best chain. */
-            if(!LLD::Ledger->ReadBestChain(hashBestChain))
+            uint1024_t hashBest;
+            if(!LLD::Ledger->ReadBestChain(hashBest))
                 return debug::error(FUNCTION, "failed to read best chain");
 
-            /* Get the best chain stats. */
-            if(!LLD::Ledger->ReadBlock(hashBestChain.load(), tStateBest))
-            {
-                debug::error(FUNCTION, "failed to read best block, attempting to recover database");
+            /* A readable ancestor does not prove that the transaction indexes
+             * and other databases were rolled back to it. Do not rewrite the tip. */
+            BlockState stateBest;
+            if(!LLD::Ledger->ReadBlock(hashBest, stateBest))
+                return debug::error(FUNCTION, "failed to read best block ", hashBest.SubString(),
+                    "; restore trusted blockchain data or resync");
 
-                /* If hashBestChain exists, but block doesn't attempt to recover database from invalid write.  */
-                BlockState tStateBestKnown = tStateGenesis;
-                while(!tStateBestKnown.IsNull() && tStateBestKnown.hashNextBlock != 0)
-                {
-                    tStateBest = tStateBestKnown;
-                    tStateBestKnown = tStateBestKnown.Next();
-                }
+            /* Full-node SetBest commits a terminal tip. A successor here can
+             * also be left behind by the old startup pointer-only recovery. */
+            if(!config::fClient.load() && stateBest.hashNextBlock != 0)
+                return debug::error(FUNCTION, "best block ", hashBest.SubString(),
+                    " still points to successor ", stateBest.hashNextBlock.SubString(),
+                    "; restore trusted blockchain data or resync");
 
-                /* Once new best chain is found, write it to disk. */
-                hashBestChain = tStateBest.load().GetHash();
-                if(!LLD::Ledger->WriteBestChain(hashBestChain.load()))
-                    return debug::error(FUNCTION, "failed to write best chain");
-
-                debug::log(0, FUNCTION, "database successfully recovered");
-            }
-
-            /* Check database consistency. */
-            if(tStateBest.load().GetHash() != hashBestChain.load())
-                return debug::error(FUNCTION, "disk index inconsistent with best chain");
-
-            CommitMiningTip(hashBestChain.load());
+            hashBestChain = hashBest;
+            tStateBest = stateBest;
+            CommitMiningTip(hashBest);
 
             /* Reverse iterator to find the most recent common ancestor. Skip if not on mainnet*/
             if(!config::fHybrid.load() && !config::fTestNet.load() && !config::fClient.load())

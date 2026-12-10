@@ -810,6 +810,18 @@ mempool.max=200000
 
 ## Database Settings
 
+### Startup after an unclean shutdown
+
+If the best-chain record points to an unreadable block, or a full node's saved
+tip still points to a successor, the node stops before starting network or
+staking services. Rewriting the tip alone cannot repair transaction indexes
+or other chain state that may have been partially committed.
+
+Stop the node and preserve a copy of the data directory and logs before
+recovery. Restore a known-good, consistent blockchain data backup or resync
+from scratch. Keep wallet files and keys separate and backed up; do not delete
+them when replacing blockchain data.
+
 ### `datadir`
 
 **Type:** String (directory path)  
