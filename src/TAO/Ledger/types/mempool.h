@@ -27,6 +27,8 @@ ________________________________________________________________________________
 
 #include <Util/include/mutex.h>
 
+#include <memory>
+
 namespace LLP
 {
     class TritiumNode;
@@ -88,9 +90,9 @@ namespace TAO
         static const uint32_t MAX_CONFLICT_STALE_RETRIES = 20;
 
 
-        /** Maximum number of consecutive UNKNOWN-ancestor passes that Check()
-         *  will retain a genesis's transactions in mapConflicts before
-         *  force-evicting them.  UNKNOWN means the conflicting predecessor's
+        /** Maximum number of newly queued UNKNOWN-ancestor requests before
+         *  Check() force-evicts a genesis's transactions from mapConflicts.
+         *  UNKNOWN means the conflicting predecessor's
          *  block could not be located on disk at all -- distinct from
          *  DEFERRED_LOCAL_STATE (ancestor confirmed on our main chain) and
          *  INVALID_ABSOLUTE (ancestor confirmed off our main chain).  This
@@ -101,9 +103,8 @@ namespace TAO
          *  sync completing (which can take longer than a single idle
          *  sigchain reconnecting), not just local state catching up.
          *
-         *  Sized relative to CONFLICTS_SWEEP_INTERVAL_SECONDS (30 s): 80
-         *  retries x 30 s = 40 minutes of retention before falling back to
-         *  eviction as a last resort. **/
+         *  At the usual CONFLICTS_SWEEP_INTERVAL_SECONDS (30 s) cadence, 80
+         *  successful retries represent about 40 minutes of retention. **/
         static const uint32_t MAX_UNKNOWN_ANCESTOR_RETRIES = 80;
 
 
@@ -243,7 +244,7 @@ namespace TAO
             std::set<uint256_t> setStrandedGeneses;
 
 
-            /** Per-genesis count of consecutive UNKNOWN-ancestor passes (the
+            /** Per-genesis count of newly queued UNKNOWN-ancestor GETs (the
              *  conflicting predecessor's block is not on disk at all) in
              *  Check()'s conflict-reconciliation loop.  Tracked separately
              *  from mapConflictRetries because UNKNOWN is a distinct
@@ -252,6 +253,9 @@ namespace TAO
              *  MAX_CONFLICTS_MAP_ENTRIES entries; cleared wholesale when the
              *  cap is hit, matching the mapConflictRetries pattern. **/
             std::map<uint256_t, uint32_t> mapUnknownAncestorRetries;
+
+            /** Start the next conflict sweep after the last successfully requested genesis. **/
+            uint256_t hashLastUnknownAncestorRequest{0};
 
 
             /** Genesis-ids for which an UNKNOWN-ancestor STRANDED_STATE
@@ -319,6 +323,9 @@ namespace TAO
 
             /** Oprhan transactions in queue. **/
             std::map<uint512_t, TAO::Ledger::Transaction> mapOrphans;
+
+            /** Missing predecessors whose GET could not be queued. **/
+            std::set<uint512_t> setOrphanRequestsToRetry;
 
 
             /** MAp of orphan transactions so we can retrieve from memory if we have. **/
@@ -414,6 +421,9 @@ namespace TAO
              *
              **/
             void ProcessOrphans(const uint512_t& hash);
+
+            /** Retry failed predecessor GETs on a connected peer. **/
+            void RetryOrphanRequests(LLP::TritiumNode& peer);
 
 
             /** IsSpent
@@ -582,8 +592,10 @@ namespace TAO
              *
              *  Check the memory pool for consistency.
              *
+             *  @param[in] requestPeer Optional peer for predecessor GETs; defaults to a random connection.
+             *
              **/
-            void Check();
+            void Check(const std::shared_ptr<LLP::TritiumNode>& requestPeer = {});
 
 
             /** List

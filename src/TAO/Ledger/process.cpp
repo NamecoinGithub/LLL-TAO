@@ -20,7 +20,6 @@ ________________________________________________________________________________
 #include <TAO/Ledger/include/mining_readiness.h>
 #include <TAO/Ledger/include/create.h>
 
-#include <TAO/Ledger/types/locator.h>
 #include <TAO/Ledger/types/mempool.h>
 #include <TAO/Ledger/types/tritium.h>
 
@@ -716,26 +715,7 @@ namespace TAO
                 try
                 {
                     const uint1024_t hashTarget = TAO::Ledger::ChainState::hashBestChain.load();
-                    const uint64_t nWindowRequest = !config::fClient.load()
-                        ? pSend->OpenTxResponseWindow(LLP::TxResponseKind::LIST,
-                            hashTarget, hashPeerBest)
-                        : 0;
-                    try
-                    {
-                    if(!pSend->PushMessage(LLP::TritiumNode::ACTION::LIST,
-                        config::fClient.load()
-                            ? uint8_t(LLP::TritiumNode::SPECIFIER::CLIENT)
-                            : uint8_t(LLP::TritiumNode::SPECIFIER::TRANSACTIONS),
-                        uint8_t(LLP::TritiumNode::TYPES::BLOCK),
-                        uint8_t(LLP::TritiumNode::TYPES::LOCATOR),
-                        TAO::Ledger::Locator(hashTarget),
-                        uint1024_t(hashPeerBest)
-                    ))
-                    {
-                        if(nWindowRequest != 0)
-                            pSend->RollbackTxResponseWindow(nWindowRequest);
-                    }
-                    else
+                    if(pSend->RequestBlockBranch(hashTarget, hashPeerBest))
                     {
                         fPrimaryQueued = true;
                         debug::warning(FUNCTION,
@@ -747,14 +727,6 @@ namespace TAO
                             " in_orphan_pool=", (fInOrphanPool ? "yes has_gap=true" : "no"),
                             " action=locator-branch-sync-request");
                     }
-                    }
-                    catch(...)
-                    {
-                        if(nWindowRequest != 0)
-                            pSend->RollbackTxResponseWindow(nWindowRequest);
-                        throw;
-                    }
-
                     if(pfBranchSyncQueued && fPrimaryQueued)
                         *pfBranchSyncQueued = true;
 
@@ -770,32 +742,7 @@ namespace TAO
                         {
                             try
                             {
-                                const uint64_t nFanoutWindow = !config::fClient.load()
-                                    ? pFanout->OpenTxResponseWindow(LLP::TxResponseKind::LIST,
-                                        hashTarget, hashPeerBest)
-                                    : 0;
-                                try
-                                {
-                                    if(!pFanout->PushMessage(LLP::TritiumNode::ACTION::LIST,
-                                        config::fClient.load()
-                                            ? uint8_t(LLP::TritiumNode::SPECIFIER::CLIENT)
-                                            : uint8_t(LLP::TritiumNode::SPECIFIER::TRANSACTIONS),
-                                        uint8_t(LLP::TritiumNode::TYPES::BLOCK),
-                                        uint8_t(LLP::TritiumNode::TYPES::LOCATOR),
-                                        TAO::Ledger::Locator(hashTarget),
-                                        uint1024_t(hashPeerBest)
-                                    ))
-                                    {
-                                        if(nFanoutWindow != 0)
-                                            pFanout->RollbackTxResponseWindow(nFanoutWindow);
-                                    }
-                                }
-                                catch(...)
-                                {
-                                    if(nFanoutWindow != 0)
-                                        pFanout->RollbackTxResponseWindow(nFanoutWindow);
-                                    throw;
-                                }
+                                pFanout->RequestBlockBranch(hashTarget, hashPeerBest);
                             }
                             catch(const std::exception& e)
                             {
@@ -917,34 +864,7 @@ namespace TAO
                 if(ShouldSendBranchSyncRequest(hashTarget))
                 {
                     const uint1024_t hashLocator = ChainState::hashBestChain.load();
-                    const uint64_t nWindowRequest = !config::fClient.load()
-                        ? pnode->OpenTxResponseWindow(LLP::TxResponseKind::LIST,
-                            hashLocator, hashTarget)
-                        : 0;
-                    try
-                    {
-                        if(!pnode->PushMessage(LLP::TritiumNode::ACTION::LIST,
-                            config::fClient.load()
-                                ? uint8_t(LLP::TritiumNode::SPECIFIER::CLIENT)
-                                : uint8_t(LLP::TritiumNode::SPECIFIER::TRANSACTIONS),
-                            uint8_t(LLP::TritiumNode::TYPES::BLOCK),
-                            uint8_t(LLP::TritiumNode::TYPES::LOCATOR),
-                            TAO::Ledger::Locator(hashLocator),
-                            uint1024_t(hashTarget)
-                        ))
-                        {
-                            if(nWindowRequest != 0)
-                                pnode->RollbackTxResponseWindow(nWindowRequest);
-                        }
-                        else
-                            fBranchSyncQueued = true;
-                    }
-                    catch(...)
-                    {
-                        if(nWindowRequest != 0)
-                            pnode->RollbackTxResponseWindow(nWindowRequest);
-                        throw;
-                    }
+                    fBranchSyncQueued = pnode->RequestBlockBranch(hashLocator, hashTarget);
                 }
             }
 
@@ -1098,34 +1018,7 @@ namespace TAO
                     /* SPECIFIER::TRANSACTIONS (not SYNC): post-sync fork recovery.
                      * SYNC is rejected as "unsolicited" once fSynchronized==true. */
                     const uint1024_t hashLocator = ChainState::hashBestChain.load();
-                    const uint64_t nWindowRequest = !config::fClient.load()
-                        ? pnode->OpenTxResponseWindow(LLP::TxResponseKind::LIST,
-                            hashLocator, hashPeerBest)
-                        : 0;
-                    try
-                    {
-                        if(!pnode->PushMessage(LLP::TritiumNode::ACTION::LIST,
-                            config::fClient.load()
-                                ? uint8_t(LLP::TritiumNode::SPECIFIER::CLIENT)
-                                : uint8_t(LLP::TritiumNode::SPECIFIER::TRANSACTIONS),
-                            uint8_t(LLP::TritiumNode::TYPES::BLOCK),
-                            uint8_t(LLP::TritiumNode::TYPES::LOCATOR),
-                            TAO::Ledger::Locator(hashLocator),
-                            uint1024_t(hashPeerBest)
-                        ))
-                        {
-                            if(nWindowRequest != 0)
-                                pnode->RollbackTxResponseWindow(nWindowRequest);
-                        }
-                        else
-                            fBranchSyncQueued = true;
-                    }
-                    catch(...)
-                    {
-                        if(nWindowRequest != 0)
-                            pnode->RollbackTxResponseWindow(nWindowRequest);
-                        throw;
-                    }
+                    fBranchSyncQueued = pnode->RequestBlockBranch(hashLocator, hashPeerBest);
                 }
             }
 
@@ -1454,32 +1347,7 @@ namespace TAO
                                  * fork recovery fires. */
                                 const uint1024_t hashTarget =
                                     TAO::Ledger::ChainState::hashBestChain.load();
-                                const uint64_t nWindowRequest = !config::fClient.load()
-                                    ? pnode->OpenTxResponseWindow(LLP::TxResponseKind::LIST,
-                                        hashTarget, block.hashPrevBlock)
-                                    : 0;
-                                try
-                                {
-                                if(!pnode->PushMessage(LLP::TritiumNode::ACTION::LIST,
-                                    config::fClient.load()
-                                        ? uint8_t(LLP::TritiumNode::SPECIFIER::CLIENT)
-                                        : uint8_t(LLP::TritiumNode::SPECIFIER::TRANSACTIONS),
-                                    uint8_t(LLP::TritiumNode::TYPES::BLOCK),
-                                    uint8_t(LLP::TritiumNode::TYPES::LOCATOR),
-                                    TAO::Ledger::Locator(hashTarget),
-                                    uint1024_t(block.hashPrevBlock)
-                                ))
-                                {
-                                    if(nWindowRequest != 0)
-                                        pnode->RollbackTxResponseWindow(nWindowRequest);
-                                }
-                                }
-                                catch(...)
-                                {
-                                    if(nWindowRequest != 0)
-                                        pnode->RollbackTxResponseWindow(nWindowRequest);
-                                    throw;
-                                }
+                                pnode->RequestBlockBranch(hashTarget, block.hashPrevBlock);
 
                                 /* Random-connection fallback: ask a second distinct
                                  * peer so the node that sent the orphan cannot also
@@ -1493,33 +1361,7 @@ namespace TAO
                                     {
                                         try
                                         {
-                                            const uint64_t nWindowRequest = !config::fClient.load()
-                                                ? pRandom->OpenTxResponseWindow(LLP::TxResponseKind::LIST,
-                                                    hashTarget, block.hashPrevBlock)
-                                                : 0;
-                                            try
-                                            {
-                                            /* Same TRANSACTIONS specifier — receiver is synced. */
-                                            if(!pRandom->PushMessage(LLP::TritiumNode::ACTION::LIST,
-                                                config::fClient.load()
-                                                    ? uint8_t(LLP::TritiumNode::SPECIFIER::CLIENT)
-                                                    : uint8_t(LLP::TritiumNode::SPECIFIER::TRANSACTIONS),
-                                                uint8_t(LLP::TritiumNode::TYPES::BLOCK),
-                                                uint8_t(LLP::TritiumNode::TYPES::LOCATOR),
-                                                TAO::Ledger::Locator(hashTarget),
-                                                uint1024_t(block.hashPrevBlock)
-                                            ))
-                                            {
-                                                if(nWindowRequest != 0)
-                                                    pRandom->RollbackTxResponseWindow(nWindowRequest);
-                                            }
-                                            }
-                                            catch(...)
-                                            {
-                                                if(nWindowRequest != 0)
-                                                    pRandom->RollbackTxResponseWindow(nWindowRequest);
-                                                throw;
-                                            }
+                                            pRandom->RequestBlockBranch(hashTarget, block.hashPrevBlock);
                                         }
                                         catch(const std::exception& e)
                                         {

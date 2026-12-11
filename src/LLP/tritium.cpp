@@ -65,6 +65,7 @@ ________________________________________________________________________________
 #include <Util/include/version.h>
 
 
+#include <algorithm>
 #include <climits>
 #include <memory>
 #include <iomanip>
@@ -80,6 +81,9 @@ namespace LLP
     TritiumNode::Inventory TritiumNode::tInventory;
 
     static BlockInventoryRequests blockInventoryRequests;
+
+    static constexpr size_t MAX_PENDING_TX_REQUESTS_PER_PEER = 64;
+    static constexpr size_t MAX_BLOCK_TX_RESPONSES_PER_PEER = 64;
 
 
     /* [Option 3] Global cooldown timestamp for the periodic, chain-tip-independent
@@ -453,6 +457,10 @@ namespace LLP
                     /* Push new message. */
                     PushMessage(ACTION::PING, nNonce);
 
+                    /* Retry failed orphan GETs even while the chain is syncing. */
+                    if(!config::fSuspended.load() && Connected())
+                        TAO::Ledger::mempool.RetryOrphanRequests(*this);
+
                     /* Rebroadcast transactions. */
                     if(!TAO::Ledger::ChainState::Synchronizing())
                     {
@@ -702,24 +710,14 @@ namespace LLP
                         ResetStaleSyncWarningEvent(mapStaleSyncWarningStates, nCurrentSession);
                     }
 
-                    /* Close any active SPECIFIER::TRANSACTIONS response window so a
-                     * subsequent reconnection to the same address starts with a clean
-                     * state.  The window is stored per-peer so closing it here is
-                     * safe; we still hold nCurrentSession (non-zero) which aids
-                     * any diagnostic log message. */
-                    {
-                        LOCK(m_txRespWindowMutex);
-                        if(m_txRespWindow.IsActive())
-                        {
-                            debug::log(2, NODE, "tx-response-window closed: disconnect",
-                                " session=", nCurrentSession,
-                                " tx_count=", m_txRespWindow.nTxCount);
-                            m_txRespWindow.Close();
-                        }
-                    }
-
                     /* Reset session value. */
                     nCurrentSession = 0;
+                }
+
+                {
+                    LOCK(m_txRespWindowMutex);
+                    m_pendingTxRequests.clear();
+                    m_blockTxResponses.clear();
                 }
 
                 /* Reset session, notifications, subscriptions etc */
@@ -1988,12 +1986,8 @@ namespace LLP
                         return debug::drop(NODE, "ACTION::LIST malformed binary stream");
                 }
 
-                /* Check for trigger nonce. */
-                if(nTriggerNonce != 0)
-                {
-                    PushMessage(RESPONSE::COMPLETED, nTriggerNonce);
-                    nTriggerNonce = 0;
-                }
+                if(nTriggerNonce != 0 && !PushMessage(RESPONSE::COMPLETED, std::exchange(nTriggerNonce, 0)))
+                    return debug::drop(NODE, "could not queue LIST completion");
 
                 break;
             }
@@ -2350,12 +2344,8 @@ namespace LLP
                     }
                 }
 
-                /* Check for trigger nonce. */
-                if(nTriggerNonce != 0)
-                {
-                    PushMessage(RESPONSE::COMPLETED, nTriggerNonce);
-                    nTriggerNonce = 0;
-                }
+                if(nTriggerNonce != 0 && !PushMessage(RESPONSE::COMPLETED, std::exchange(nTriggerNonce, 0)))
+                    return debug::drop(NODE, "could not queue GET completion");
 
                 break;
             }
@@ -2726,21 +2716,6 @@ namespace LLP
                                     /* Set the last index. */
                                     hashLastIndex = hashLast;
 
-                                    /* Close any LIST-type SPECIFIER::TRANSACTIONS response window:
-                                     * LASTINDEX marks the end of the block batch, so the window has
-                                     * served its purpose.  A GET window would already be closed when
-                                     * its single block arrived. */
-                                    {
-                                        LOCK(m_txRespWindowMutex);
-                                        if(m_txRespWindow.IsActive() && m_txRespWindow.eKind == TxResponseKind::LIST)
-                                        {
-                                            debug::log(2, NODE, "tx-response-window closed: LASTINDEX received",
-                                                " session=", nCurrentSession,
-                                                " tx_count=", m_txRespWindow.nTxCount);
-                                            m_txRespWindow.Close();
-                                        }
-                                    }
-
                                     /* Debug output. */
                                     debug::log(3, NODE, "ACTION::NOTIFY: LASTINDEX ", hashLast.SubString());
 
@@ -3037,7 +3012,7 @@ namespace LLP
                         Legacy::LegacyBlock block;
                         ssPacket >> block;
                         blockInventoryRequests.Received(block.GetHash(), this);
-                        CloseTxResponseWindowForBlock(block.GetHash());
+                        CompleteBlockResponse(block.GetHash());
 
                         /* Process the block. */
                         TAO::Ledger::Process(block, nStatus, this);
@@ -3055,8 +3030,8 @@ namespace LLP
                         /* Get the block from the stream. */
                         TAO::Ledger::TritiumBlock block;
                         ssPacket >> block;
-                        blockInventoryRequests.Received(block.GetHash(), this);
-                        CloseTxResponseWindowForBlock(block.GetHash());
+                        const auto hashBlock = block.GetHash();
+                        blockInventoryRequests.Received(hashBlock, this);
 
                         /* [DoS prefilter] Reject oversized Prime vOffsets before
                          * they reach Check() / GetPrimeBits() and trigger expensive
@@ -3075,6 +3050,7 @@ namespace LLP
 
                         /* Process the block. */
                         TAO::Ledger::Process(block, nStatus, this);
+                        CompleteBlockResponse(hashBlock, &block.producer, nStatus);
 
                         /* Check for missing transactions. */
                         if(nStatus & TAO::Ledger::PROCESS::INCOMPLETE)
@@ -3093,19 +3069,7 @@ namespace LLP
                                 {
                                     try
                                     {
-                                        const uint64_t nWindowRequest =
-                                            pnode->OpenTxResponseWindow(TxResponseKind::GET, block.hashMissing);
-                                        try
-                                        {
-                                            if(!pnode->PushMessage(ACTION::GET, uint8_t(SPECIFIER::TRANSACTIONS),
-                                                uint8_t(TYPES::BLOCK), block.hashMissing))
-                                                pnode->RollbackTxResponseWindow(nWindowRequest);
-                                        }
-                                        catch(...)
-                                        {
-                                            pnode->RollbackTxResponseWindow(nWindowRequest);
-                                            throw;
-                                        }
+                                        pnode->RequestBlockWithTransactions(block.hashMissing);
                                     }
                                     catch(const std::exception& e)
                                     {
@@ -3174,29 +3138,7 @@ namespace LLP
                                             TAO::Ledger::ChainState::hashBestChain.load();
                                         const uint1024_t hashStop =
                                             hashBestChain != 0 ? hashBestChain : hashBlock;
-                                        const uint64_t nWindowRequest = !config::fClient.load()
-                                            ? OpenTxResponseWindow(TxResponseKind::LIST, hashTarget, hashStop)
-                                            : 0;
-                                        try
-                                        {
-                                        if(!PushMessage(ACTION::LIST,
-                                            config::fClient.load() ? uint8_t(SPECIFIER::CLIENT) : uint8_t(SPECIFIER::TRANSACTIONS),
-                                            uint8_t(TYPES::BLOCK),
-                                            uint8_t(TYPES::LOCATOR),
-                                            TAO::Ledger::Locator(hashTarget),
-                                            uint1024_t(hashStop)
-                                        ))
-                                        {
-                                            if(nWindowRequest != 0)
-                                                RollbackTxResponseWindow(nWindowRequest);
-                                        }
-                                        }
-                                        catch(...)
-                                        {
-                                            if(nWindowRequest != 0)
-                                                RollbackTxResponseWindow(nWindowRequest);
-                                            throw;
-                                        }
+                                        RequestBlockBranch(hashTarget, hashStop);
                                     }
 
                                     break;
@@ -3243,21 +3185,7 @@ namespace LLP
                                     {
                                         try
                                         {
-                                            const uint64_t nWindowRequest =
-                                                pRandomNode->OpenTxResponseWindow(TxResponseKind::GET, hashBlock);
-                                            try
-                                            {
-                                            if(!pRandomNode->PushMessage(ACTION::GET,
-                                                uint8_t(SPECIFIER::TRANSACTIONS),
-                                                uint8_t(TYPES::BLOCK),
-                                                hashBlock))
-                                                    pRandomNode->RollbackTxResponseWindow(nWindowRequest);
-                                            }
-                                            catch(...)
-                                            {
-                                                pRandomNode->RollbackTxResponseWindow(nWindowRequest);
-                                                throw;
-                                            }
+                                            pRandomNode->RequestBlockWithTransactions(hashBlock);
                                         }
                                         catch(const std::exception& e)
                                         {
@@ -3540,46 +3468,36 @@ namespace LLP
             /* Handle incoming transaction. */
             case TYPES::TRANSACTION:
             {
-                /* Check for subscription — or an active SPECIFIER::TRANSACTIONS
-                 * response window opened by a prior GET/LIST request to this peer.
-                 *
-                 * During initial sync NODE sends ACTION::GET/LIST with
-                 * SPECIFIER::TRANSACTIONS which causes the peer to send one or more
-                 * raw TYPES::TRANSACTION messages before the requested block.  The
-                 * node is NOT subscribed to SUBSCRIPTION::TRANSACTION at that time,
-                 * but those packets are expected and must not be force-dropped.
-                 *
-                 * Truly unsolicited raw transaction traffic (no active window, no
-                 * subscription) continues to be hard-dropped here. */
-                if(!(nSubscriptions & SUBSCRIPTION::TRANSACTION))
+                const bool fSubscribed = (nSubscriptions & SUBSCRIPTION::TRANSACTION) != 0;
+                const auto useBlockWindow = [](TxResponseWindow* window)
                 {
-                    bool fAuthorizedByWindow = false;
-                    {
-                        LOCK(m_txRespWindowMutex);
-                        if(m_txRespWindow.IsActive())
-                        {
-                            const uint64_t nNow = runtime::timestamp();
-                            TxResponseCloseReason eReason;
-                            fAuthorizedByWindow = CheckAndUseTxResponseWindow(m_txRespWindow, nNow, &eReason);
-                            if(!fAuthorizedByWindow)
-                            {
-                                /* Window was active but is now closed due to expiry or budget. */
-                                debug::log(2, NODE, "tx-response-window closed: ",
-                                    (eReason == TxResponseCloseReason::EXPIRED ? "expired" : "budget exhausted"),
-                                    " tx_count=", m_txRespWindow.nTxCount,
-                                    " session=", nCurrentSession,
-                                    "; treating further transactions as unsolicited");
-                            }
-                        }
-                    }
+                    /* Keep an exhausted window in order until its completion arrives. */
+                    if(!window || window->IsBudgetExhausted())
+                        return false;
+                    ++window->nTxCount;
+                    return true;
+                };
 
-                    if(!fAuthorizedByWindow)
-                        return debug::drop(NODE, "TYPES::TRANSACTION: unsolicited data");
-                }
-
-                /* Get the specifier. */
                 uint8_t nSpecifier = 0;
                 ssPacket >> nSpecifier;
+
+                if(!fSubscribed)
+                {
+                    LOCK(m_txRespWindowMutex);
+                    auto* window = OldestBlockResponse(runtime::timestamp());
+                    if(nSpecifier != SPECIFIER::TRITIUM)
+                    {
+                        if(!useBlockWindow(window))
+                            return debug::drop(NODE, "TYPES::TRANSACTION: unsolicited data");
+                    }
+                    else if(!window || window->IsBudgetExhausted())
+                    {
+                        const auto now = std::chrono::steady_clock::now();
+                        if(std::none_of(m_pendingTxRequests.begin(), m_pendingTxRequests.end(),
+                            [now](const auto& request) { return request.second.deadline > now; }))
+                            return debug::drop(NODE, "TYPES::TRANSACTION: unsolicited data");
+                    }
+                }
 
                 /* Switch based on type. */
                 switch(nSpecifier)
@@ -3639,6 +3557,31 @@ namespace LLP
 
                         /* Cache our txid. */
                         const uint512_t hashTx = tx.GetHash();
+
+                        {
+                            LOCK(m_txRespWindowMutex);
+                            const auto request = m_pendingTxRequests.find(hashTx);
+                            const bool fPending = request != m_pendingTxRequests.end()
+                                && request->second.deadline > std::chrono::steady_clock::now();
+
+                            auto* window = OldestBlockResponse(runtime::timestamp());
+                            if(fPending)
+                            {
+                                /* A matching body still needs a valid signature during sync. */
+                                if(!tx.VerifySignature())
+                                    return debug::drop(NODE, "TYPES::TRANSACTION: invalid requested transaction signature");
+
+                                if(window && window->nRequestId <= request->second.nBlockRequestId)
+                                {
+                                    if(!fSubscribed && !useBlockWindow(window))
+                                        return debug::drop(NODE, "TYPES::TRANSACTION: block response budget exhausted");
+                                }
+                                else
+                                    m_pendingTxRequests.erase(request);
+                            }
+                            else if(!fSubscribed && !useBlockWindow(window))
+                                return debug::drop(NODE, "TYPES::TRANSACTION: unsolicited data");
+                        }
 
                         /* Only process if transaction is not on disk. */
                         if(!LLD::Ledger->HasTx(hashTx, TAO::Ledger::FLAGS::MEMPOOL))
@@ -3890,6 +3833,7 @@ namespace LLP
                 uint64_t nNonce = 0;
                 ssPacket >> nNonce;
 
+                CompleteBlockResponseWindow(nNonce);
                 TriggerEvent(INCOMING.MESSAGE, nNonce);
 
                 break;
@@ -4604,62 +4548,160 @@ namespace LLP
 
 
 
-    /* Open a bounded SPECIFIER::TRANSACTIONS response window on this peer. */
-    uint64_t TritiumNode::OpenTxResponseWindow(const TxResponseKind eKind,
-                                               const uint1024_t& hashTarget,
-                                               const uint1024_t& hashStop)
+    TritiumNode::TxRequestResult TritiumNode::RequestTritiumTransaction(const uint512_t& hashTx)
     {
+        /* Hold the lock through queueing so a fast reply cannot be checked
+         * before the request is registered. */
+        LOCK(m_txRespWindowMutex);
+        const auto now = std::chrono::steady_clock::now();
+        std::erase_if(m_pendingTxRequests, [now](const auto& request) { return request.second.deadline <= now; });
+
+        if(m_pendingTxRequests.count(hashTx))
+            return TxRequestResult::PENDING;
+
+        if(m_pendingTxRequests.size() >= MAX_PENDING_TX_REQUESTS_PER_PEER)
+        {
+            debug::log(2, NODE, "standalone transaction GET limit reached: ", hashTx.SubString());
+            return TxRequestResult::DEFERRED;
+        }
+
+        if(!PushMessage(ACTION::GET, uint8_t(TYPES::TRANSACTION), hashTx))
+        {
+            debug::log(2, NODE, "standalone transaction GET could not be queued: ", hashTx.SubString());
+            return TxRequestResult::DEFERRED;
+        }
+
+        m_pendingTxRequests.emplace(hashTx, PendingTxRequest{std::chrono::steady_clock::now()
+            + std::chrono::seconds(TX_RESPONSE_WINDOW_GET_TTL_SECONDS), m_nBlockRequestId});
+        return TxRequestResult::QUEUED;
+    }
+
+
+    bool TritiumNode::RequestBlockWithTransactions(const uint1024_t& hashBlock)
+    {
+        DataStream request(SER_NETWORK, MIN_PROTO_VERSION);
+        request << uint8_t(SPECIFIER::TRANSACTIONS) << uint8_t(TYPES::BLOCK) << hashBlock;
+        return QueueBlockResponseRequest(NewMessage(ACTION::GET, request), TxResponseKind::GET, hashBlock);
+    }
+
+
+    bool TritiumNode::RequestBlockBranch(const uint1024_t& hashLocator, const uint1024_t& hashStop)
+    {
+        const bool fClient = config::fClient.load();
+        DataStream request(SER_NETWORK, MIN_PROTO_VERSION);
+        request << uint8_t(fClient ? SPECIFIER::CLIENT : SPECIFIER::TRANSACTIONS)
+                << uint8_t(TYPES::BLOCK) << uint8_t(TYPES::LOCATOR)
+                << TAO::Ledger::Locator(hashLocator) << hashStop;
+        const auto packet = NewMessage(ACTION::LIST, request);
+        return fClient ? WritePacket(packet)
+            : QueueBlockResponseRequest(packet, TxResponseKind::LIST, hashLocator, hashStop);
+    }
+
+
+    bool TritiumNode::QueueBlockResponseRequest(const MessagePacket& request, const TxResponseKind eKind,
+                                               const uint1024_t& hashTarget, const uint1024_t& hashStop)
+    {
+        /* Commit the window in the same order as standalone GETs are queued. */
+        LOCK(m_txRespWindowMutex);
+        OldestBlockResponse(runtime::timestamp());
+        if(m_blockTxResponses.size() >= MAX_BLOCK_TX_RESPONSES_PER_PEER)
+            return debug::error(NODE, "block response window limit reached");
+
+        uint64_t nNonce;
+        do
+            nNonce = LLC::GetRand();
+        while(nNonce == 0 || std::any_of(m_blockTxResponses.begin(), m_blockTxResponses.end(),
+            [nNonce](const auto& response) { return response.nCompletionNonce == nNonce; }));
+
+        /* TRIGGER applies to the next GET or LIST on the wire. Queue both frames together. */
+        DataStream trigger(SER_NETWORK, MIN_PROTO_VERSION);
+        trigger << nNonce;
+        if(!WritePacketPair(NewMessage(TYPES::TRIGGER, trigger), request))
+            return debug::error(NODE, "could not queue block request with transactions");
+
+        const bool fList = eKind == TxResponseKind::LIST;
         const uint64_t nNow   = runtime::timestamp();
-        const uint64_t nTTL   = (eKind == TxResponseKind::LIST)
+        const uint64_t nTTL   = fList
             ? TX_RESPONSE_WINDOW_LIST_TTL_SECONDS
             : TX_RESPONSE_WINDOW_GET_TTL_SECONDS;
-        const uint32_t nMaxTx = (eKind == TxResponseKind::LIST)
+        const uint32_t nMaxTx = fList
             ? TX_RESPONSE_WINDOW_LIST_MAX_TX
             : TX_RESPONSE_WINDOW_GET_MAX_TX;
 
-        uint64_t nRequestId = 0;
-        { LOCK(m_txRespWindowMutex);
-            nRequestId = m_txRespWindow.Open(eKind, nNow, nTTL, nMaxTx, hashTarget, hashStop);
-        }
+        auto& response = m_blockTxResponses.emplace_back();
+        response.nCompletionNonce = nNonce;
+        response.window.nRequestId = m_nBlockRequestId;
+        m_nBlockRequestId = response.window.Open(eKind, nNow, nTTL, nMaxTx, hashTarget, hashStop);
 
         debug::log(2, NODE, "tx-response-window opened: kind=",
             (eKind == TxResponseKind::LIST ? "LIST" : "GET"),
             " TTL=", nTTL, "s budget=", nMaxTx,
-            " request=", nRequestId,
+            " request=", m_nBlockRequestId,
             " target=", hashTarget.SubString(),
             " stop=", hashStop.SubString(),
             " session=", nCurrentSession);
-        return nRequestId;
+        return true;
     }
 
 
-    void TritiumNode::RollbackTxResponseWindow(const uint64_t nRequestId)
+    TxResponseWindow* TritiumNode::OldestBlockResponse(const uint64_t nNow)
     {
-        { LOCK(m_txRespWindowMutex);
-            if(!LLP::RollbackTxResponseWindow(m_txRespWindow, nRequestId))
-                return;
-
-            debug::log(2, NODE, "tx-response-window closed: request queue failed",
-                " request=", nRequestId,
-                " tx_count=", m_txRespWindow.nTxCount,
-                " session=", nCurrentSession);
-        }
+        std::erase_if(m_blockTxResponses, [nNow](const auto& response) { return response.window.IsExpired(nNow); });
+        return m_blockTxResponses.empty() ? nullptr : &m_blockTxResponses.front().window;
     }
 
 
-    void TritiumNode::CloseTxResponseWindowForBlock(const uint1024_t& hashBlock)
+    void TritiumNode::CompleteBlockResponseWindow(const uint64_t nNonce)
     {
-        { LOCK(m_txRespWindowMutex);
-            if(!IsMatchingTxResponseBlock(m_txRespWindow, hashBlock))
-                return;
+        if(nNonce == 0)
+            return;
 
-            m_txRespWindow.Close();
-            debug::log(2, NODE, "tx-response-window closed: matching-block received",
-                " request=", m_txRespWindow.nRequestId,
-                " target=", m_txRespWindow.hashTarget.SubString(),
-                " tx_count=", m_txRespWindow.nTxCount,
-                " session=", nCurrentSession);
+        LOCK(m_txRespWindowMutex);
+        std::erase_if(m_blockTxResponses,
+            [nNonce](const auto& response) { return response.nCompletionNonce == nNonce; });
+    }
+
+
+    void TritiumNode::CompleteBlockResponse(const uint1024_t& hashBlock,
+                                           const TAO::Ledger::Transaction* producer, const uint8_t nStatus)
+    {
+        LOCK(m_txRespWindowMutex);
+        OldestBlockResponse(runtime::timestamp());
+        auto matchingGet = m_blockTxResponses.begin();
+        for(; matchingGet != m_blockTxResponses.end() && matchingGet->window.eKind == TxResponseKind::GET; ++matchingGet)
+            if(IsMatchingTxResponseBlock(matchingGet->window, hashBlock))
+                break;
+        const bool fMatchingGet = matchingGet != m_blockTxResponses.end()
+            && IsMatchingTxResponseBlock(matchingGet->window, hashBlock);
+
+        /* An orphan or incomplete block may return before its producer is validated. */
+        if(producer && !m_pendingTxRequests.empty()
+        && (nStatus & (TAO::Ledger::PROCESS::ACCEPTED | TAO::Ledger::PROCESS::DUPLICATE)))
+        {
+            const auto hashProducer = producer->GetHash();
+            const auto request = m_pendingTxRequests.find(hashProducer);
+            if(request != m_pendingTxRequests.end() && request->second.deadline > std::chrono::steady_clock::now())
+            {
+                /* An earlier LIST may contain this block even when an unrelated GET precedes it. */
+                const bool fBlockFirst = matchingGet != m_blockTxResponses.end()
+                    && matchingGet->window.nRequestId <= request->second.nBlockRequestId;
+                if(!fBlockFirst)
+                {
+                    /* Duplicate suppression can skip validation of the received producer. */
+                    TAO::Ledger::BlockState state;
+                    if(!(nStatus & TAO::Ledger::PROCESS::DUPLICATE)
+                    || (LLD::Ledger->ReadBlock(hashBlock, state) && !state.vtx.empty()
+                        && state.vtx.back() == std::make_pair(uint8_t(TAO::Ledger::TRANSACTION::TRITIUM), hashProducer)))
+                    {
+                        m_pendingTxRequests.erase(request);
+                        return;
+                    }
+                }
+            }
         }
+
+        if(fMatchingGet)
+            m_blockTxResponses.erase(matchingGet);
     }
 
 

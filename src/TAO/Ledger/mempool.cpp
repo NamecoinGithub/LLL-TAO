@@ -48,6 +48,8 @@ namespace TAO
 
         Mempool mempool;
 
+        static constexpr size_t MAX_ORPHAN_REQUEST_RETRIES_PER_PING = 64;
+
         /** Default Constructor. **/
         Mempool::Mempool()
         : MUTEX                       ( )
@@ -60,6 +62,7 @@ namespace TAO
         , mapConflictDependentsByIndex( )
         , nConflictDepDrainDepth      (0)
         , mapOrphans                  ( )
+        , setOrphanRequestsToRetry    ( )
         , mapRequestCount             ( )
         , mapClaimed                  ( )
         , mapRejected                 ( )
@@ -469,7 +472,8 @@ namespace TAO
                         if(pnode)
                             ++pnode->nConsecutiveOrphans;
 
-                        /* Ask for our previous transaction now. */
+                        /* Retain the request until a peer can queue it. */
+                        setOrphanRequestsToRetry.insert(tx.hashPrevTx);
                         if(LLP::TRITIUM_SERVER)
                         {
                             /* Get a random node in case we have an unreliable node that gave us an ORPHAN */
@@ -478,7 +482,10 @@ namespace TAO
 
                             /* Ask the random node for our orphan data. */
                             if(pCheck && pCheck->Connected())
-                                pCheck->PushMessage(LLP::TritiumNode::ACTION::GET, uint8_t(LLP::TritiumNode::TYPES::TRANSACTION), tx.hashPrevTx);
+                            {
+                                if(pCheck->RequestTritiumTransaction(tx.hashPrevTx) != LLP::TritiumNode::TxRequestResult::DEFERRED)
+                                    setOrphanRequestsToRetry.erase(tx.hashPrevTx);
+                            }
                             else
                                 debug::log(1, FUNCTION, "No connected peer to request orphan predecessor ", tx.hashPrevTx.SubString());
                         }
@@ -698,7 +705,10 @@ namespace TAO
                 mapLedger[hashTx] = tx;
                 const auto orphan = mapOrphans.find(tx.hashPrevTx);
                 if(orphan != mapOrphans.end() && orphan->second.GetHash() == hashTx)
+                {
                     mapOrphans.erase(orphan);
+                    setOrphanRequestsToRetry.erase(tx.hashPrevTx);
+                }
                 setOrphansByIndex.erase(hashTx);
                 mapOrphansByIndex.erase(hashTx);
 
@@ -795,6 +805,7 @@ namespace TAO
                 {
                     /* Erase the transaction. */
                     mapOrphans.erase(hashTx);
+                    setOrphanRequestsToRetry.erase(hashTx);
                     setOrphansByIndex.erase(hashThis);
                     mapOrphansByIndex.erase(hashThis);
 
@@ -818,11 +829,32 @@ namespace TAO
 
                 /* Erase the transaction. */
                 mapOrphans.erase(hashTx);
+                setOrphanRequestsToRetry.erase(hashTx);
                 setOrphansByIndex.erase(hashThis);
                 mapOrphansByIndex.erase(hashThis);
 
                 /* Set the hashTx. */
                 hashTx = hashThis;
+            }
+        }
+
+
+        void Mempool::RetryOrphanRequests(LLP::TritiumNode& peer)
+        {
+            RECURSIVE(MUTEX);
+
+            if(!peer.Connected())
+                return;
+
+            size_t nRetried = 0;
+            auto it = setOrphanRequestsToRetry.begin();
+            while(it != setOrphanRequestsToRetry.end() && nRetried < MAX_ORPHAN_REQUEST_RETRIES_PER_PING)
+            {
+                if(peer.RequestTritiumTransaction(*it) == LLP::TritiumNode::TxRequestResult::DEFERRED)
+                    break;
+
+                it = setOrphanRequestsToRetry.erase(it);
+                ++nRetried;
             }
         }
 
@@ -1104,7 +1136,10 @@ namespace TAO
                 const TAO::Ledger::Transaction& txOrphan = mapOrphansByIndex[hashTx];
                 const auto itOrphan = mapOrphans.find(txOrphan.hashPrevTx);
                 if(itOrphan != mapOrphans.end() && itOrphan->second.GetHash() == hashTx)
+                {
+                    setOrphanRequestsToRetry.erase(txOrphan.hashPrevTx);
                     mapOrphans.erase(itOrphan);
+                }
 
                 mapOrphansByIndex.erase(hashTx);
             }
@@ -1118,6 +1153,7 @@ namespace TAO
                 /* Erase from the memory map. */
                 mapClaimed.erase(tx.hashPrevTx);
                 mapOrphans.erase(tx.hashPrevTx);
+                setOrphanRequestsToRetry.erase(tx.hashPrevTx);
                 mapLedger.erase(hashTx);
 
                 return true;
@@ -1141,7 +1177,7 @@ namespace TAO
 
 
         /* Check the memory pool for consistency. */
-        void Mempool::Check()
+        void Mempool::Check(const std::shared_ptr<LLP::TritiumNode>& requestPeer)
         {
             RECURSIVE(MUTEX);
 
@@ -1406,9 +1442,15 @@ namespace TAO
                 mapConflicted[hashGenesis].push_back(tx.second);
             }
 
-            /* Loop transctions map by genesis. */
-            for(auto& rTransaction : mapConflicted)
+            /* Resume after the last queued GET so the same ancestors cannot
+             * take every slot when a peer's request window expires. */
+            auto itConflicted = mapConflicted.upper_bound(hashLastUnknownAncestorRequest);
+            for(size_t nRemaining = mapConflicted.size(); nRemaining != 0; --nRemaining)
             {
+                if(itConflicted == mapConflicted.end())
+                    itConflicted = mapConflicted.begin();
+                auto& rTransaction = *itConflicted++;
+
                 /* Get reference of the vector. */
                 std::vector<TAO::Ledger::Transaction>& vtx = rTransaction.second;
 
@@ -1551,21 +1593,15 @@ namespace TAO
                                 " action=retain_and_retry (UNKNOWN)");
                         }
 
-                        /* Actively re-request the missing predecessor transaction
-                         * from a random connected peer.  This mirrors the GET
-                         * request already issued for a brand-new orphan in
-                         * Accept(), giving a stuck sync a concrete chance to
-                         * close the gap rather than depending solely on the
-                         * unrelated block-level sync catching up on its own. */
-                        if(LLP::TRITIUM_SERVER)
-                        {
-                            const std::shared_ptr<LLP::TritiumNode> pRandom =
-                                LLP::TRITIUM_SERVER->RandomConnection();
+                        const auto peer = requestPeer ? requestPeer
+                            : (LLP::TRITIUM_SERVER ? LLP::TRITIUM_SERVER->RandomConnection() : nullptr);
 
-                            if(pRandom && pRandom->Connected())
-                                pRandom->PushMessage(LLP::TritiumNode::ACTION::GET,
-                                    uint8_t(LLP::TritiumNode::TYPES::TRANSACTION), tInfo.hashPrevTx);
-                        }
+                        /* Later sweeps retry when a new GET cannot be queued. */
+                        if(!peer || !peer->Connected() || peer->RequestTritiumTransaction(tInfo.hashPrevTx)
+                            != LLP::TritiumNode::TxRequestResult::QUEUED)
+                            continue;
+
+                        hashLastUnknownAncestorRequest = hashGenesis;
 
                         /* Bound and increment the retry counter for this genesis. */
                         if(mapUnknownAncestorRetries.size() >= MAX_CONFLICTS_MAP_ENTRIES)

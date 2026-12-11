@@ -272,6 +272,24 @@ namespace LLP
     bool BaseConnection<PacketType>::WritePacket(const PacketType& PACKET, bool fPriority,
                                                   const std::function<bool()>& fnMaySend)
     {
+        return WritePacketBytes(PACKET.GetBytes(), fPriority, fnMaySend, 1);
+    }
+
+
+    template <class PacketType>
+    bool BaseConnection<PacketType>::WritePacketPair(const PacketType& first, const PacketType& second)
+    {
+        auto bytes = first.GetBytes();
+        const auto next = second.GetBytes();
+        bytes.insert(bytes.end(), next.begin(), next.end());
+        return WritePacketBytes(bytes, false, {}, 2);
+    }
+
+
+    template <class PacketType>
+    bool BaseConnection<PacketType>::WritePacketBytes(const std::vector<uint8_t>& vBytes, bool fPriority,
+                                                      const std::function<bool()>& fnMaySend, uint32_t nPackets)
+    {
         /* Pair buffered-state changes and notification with the flush wait. */
         std::unique_lock<std::mutex> FLUSH_LOCK;
         if(FLUSH_CONDITION_MUTEX)
@@ -285,8 +303,6 @@ namespace LLP
          * Virtual dispatch; no mutex, minimal overhead on the hot path. */
         const uint64_t nMaxSendBuffer = GetMaxSendBuffer();
 
-        /* Get the bytes of the packet. */
-        const std::vector<uint8_t> vBytes = PACKET.GetBytes();
         const uint64_t nWireSize = WriteWireSize(vBytes.size());
         const uint64_t nBufferedAfterWrite = Buffered() + nWireSize;
 
@@ -316,7 +332,7 @@ namespace LLP
                 debug::log(1, NODE, "packet could not be sent or buffered");
             else
             {
-                ++PACKETS;
+                PACKETS.fetch_add(nPackets);
                 fQueued = true;
             }
         }
