@@ -110,6 +110,7 @@ namespace LLD
         fDatachainUsable = false;
         nCurrentFile = 0;
         nCurrentFileSize = 0;
+        std::vector<uint64_t> vSectorSizes;
         bool fHasSectorData = false;
 
         /* Create directories if they don't exist yet. */
@@ -135,6 +136,7 @@ namespace LLD
 
             /* Get the Binary Size. */
             nCurrentFileSize = nSize;
+            vSectorSizes.push_back(nSize);
             fHasSectorData |= nSize != 0;
 
             /* Increment the Current File */
@@ -143,7 +145,7 @@ namespace LLD
 
         /* Do not recreate a lost keychain over surviving sector data. */
         pSectorKeys = new KeychainType(config::GetDataDir() + strName + "/keychain/", nFlags, nBuckets,
-                                      fDatachainUsable && !fHasSectorData);
+                                      fDatachainUsable && !fHasSectorData, &vSectorSizes);
 
         if(nCurrentFile > 0)
             --nCurrentFile;

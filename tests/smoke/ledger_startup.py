@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Verify that startup does not repair or replay journals over damaged LLD state."""
 
+import struct
 import subprocess
 import sys
 import tempfile
@@ -24,6 +25,7 @@ def startup(binary, data, expected, message):
     )
     if child.returncode != expected or message not in child.stdout:
         raise RuntimeError(f"Expected exit {expected} and {message!r}, got {child.returncode}:\n{child.stdout}")
+    return child.stdout
 
 
 def check(condition, message):
@@ -91,6 +93,25 @@ def main(binary):
 
             set_first_bucket(index, 0)
             register_sector.write_bytes(b"")
+
+        # A READY data key survived while the first register sector lost its bytes.
+        # The keychain slot contains a 13-byte SectorKey header and 32 key bytes.
+        shard = index.parent / "_hashmap.00000"
+        slot = struct.pack("=BHHII", 1, 1, 0, len(genesis), 0) + b"x" + bytes(31)
+        with shard.open("r+b") as output:
+            output.write(slot)
+        set_first_bucket(index, 1)
+        log = startup(binary, data, 1, "journals were not replayed")
+        check("references data outside sector 0" in log, "Startup did not report the broken sector reference")
+        for name in CONSENSUS:
+            check((chain / name / "journal.dat").read_bytes() == journal,
+                  f"truncated register sector: startup changed the {name} journal")
+        check(register_sector.stat().st_size == 0, "Startup changed the truncated register sector")
+        with shard.open("r+b") as output:
+            check(output.read(len(slot)) == slot, "Startup changed the surviving key")
+            output.seek(0)
+            output.write(bytes(len(slot)))
+        set_first_bucket(index, 0)
 
         # A non-ledger open failure must still stop startup without journals.
         for name in CONSENSUS:

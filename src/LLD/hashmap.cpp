@@ -45,7 +45,8 @@ namespace LLD
 
     /* The Database Constructor. To determine file location and the Bytes per Record. */
     BinaryHashMap::BinaryHashMap(const std::string& strBaseLocationIn, const uint8_t nFlagsIn,
-                                 const uint64_t nBucketsIn, bool fAllowEmpty)
+                                 const uint64_t nBucketsIn, bool fAllowEmpty,
+                                 const std::vector<uint64_t>* pvSectorSizes)
     : KEY_MUTEX              ( )
     , strBaseLocation        (strBaseLocationIn)
     , fileCache              (new TemplateLRU<uint16_t, std::fstream*>(8))
@@ -57,7 +58,7 @@ namespace LLD
     , nFlags                 (nFlagsIn)
     , RECORD_MUTEX           (1024)
     {
-        Initialize(fAllowEmpty);
+        Initialize(fAllowEmpty, pvSectorSizes);
     }
 
 
@@ -181,8 +182,60 @@ namespace LLD
     }
 
 
+    bool BinaryHashMap::ValidateSectorRanges(const std::string& strShard, uint32_t nShard, uint32_t nBuckets,
+                                             const std::vector<uint64_t>& vSectorSizes) const
+    {
+        std::ifstream stream(strShard, std::ios::binary);
+        if(!stream)
+            return debug::error(FUNCTION, "could not open hashmap shard ", strShard);
+
+        constexpr uint32_t BUCKETS_PER_BATCH = 4096;
+        DataStream ssKeys(SER_LLD, DATABASE_VERSION);
+        ssKeys.reserve(BUCKETS_PER_BATCH * HASHMAP_KEY_ALLOCATION);
+        SectorKey key;
+
+        /* Read batches rather than seeking once for every key. Skip runs
+         * without indexed slots, which are common in deeper shards. */
+        for(uint32_t nBucket = 0; nBucket < nBuckets;)
+        {
+            const uint32_t nFirst = nBucket;
+            while(nBucket < nBuckets && hashmap[nBucket] <= nShard)
+                ++nBucket;
+            if(nBucket == nBuckets)
+                break;
+            if(nBucket != nFirst)
+                stream.seekg(uint64_t(nBucket) * HASHMAP_KEY_ALLOCATION, std::ios::beg);
+
+            const uint32_t nCount = std::min(BUCKETS_PER_BATCH, nBuckets - nBucket);
+            ssKeys.resize(nCount * HASHMAP_KEY_ALLOCATION);
+            if(!stream.read(reinterpret_cast<char*>(ssKeys.data()), ssKeys.size()))
+                return debug::error(FUNCTION, "could not read hashmap shard ", strShard, " at bucket ", nBucket);
+
+            for(uint32_t i = 0; i < nCount; ++i)
+            {
+                if(hashmap[nBucket + i] <= nShard)
+                    continue;
+
+                ssKeys.SetPos(i * HASHMAP_KEY_ALLOCATION);
+                ssKeys >> key;
+                if(!key.Ready() || key.nSectorSize == 0) // Erased slots and key-only entries carry no data.
+                    continue;
+
+                const uint64_t nEnd = uint64_t(key.nSectorStart) + key.nSectorSize;
+                if(key.nSectorFile >= vSectorSizes.size() || nEnd > vSectorSizes[key.nSectorFile])
+                    return debug::error(FUNCTION, "hashmap shard ", strShard, " bucket ", nBucket + i,
+                        " references data outside sector ", key.nSectorFile, " (offset ", key.nSectorStart,
+                        ", length ", key.nSectorSize, ")");
+            }
+            nBucket += nCount;
+        }
+
+        return true;
+    }
+
+
     /*  Read a key index from the disk hashmaps. */
-    void BinaryHashMap::Initialize(bool fAllowEmpty)
+    void BinaryHashMap::Initialize(bool fAllowEmpty, const std::vector<uint64_t>* pvSectorSizes)
     {
         indexState = IndexState::Unusable;
         bool fShortIndex = false;
@@ -282,6 +335,10 @@ namespace LLD
                 debug::error(FUNCTION, "missing, unreadable, or truncated hashmap shard ", shard);
                 return;
             }
+
+            if(pvSectorSizes && !ValidateSectorRanges(shard, nShard,
+                vRequiredShardSizes[nShard] / HASHMAP_KEY_ALLOCATION, *pvSectorSizes))
+                return;
         }
 
         /* Build the first hashmap index file if it doesn't exist. */

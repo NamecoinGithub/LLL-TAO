@@ -47,7 +47,8 @@ From inside, run this command to start two nexus daemons and the prime solo mine
 
 Run `python3 tests/smoke/ledger_startup.py ./nexus` against a production build.
 The test uses a disposable data directory and verifies that startup preserves
-recovery journals and refuses to recreate genesis after partial database loss.
+recovery journals after partial database loss, including truncation of a
+sector still referenced by the keychain, and refuses to recreate genesis.
 
 ## Legacy LLP TLS protocol floor
 

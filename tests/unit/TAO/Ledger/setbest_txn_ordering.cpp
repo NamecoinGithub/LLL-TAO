@@ -316,6 +316,11 @@ TEST_CASE("Damaged sector database files do not look like a fresh ledger",
         REQUIRE(zeroed.write(zeros.data(), zeros.size()).good());
     }
 
+    SECTION("a complete keychain still references the zero-length sector")
+    {
+        std::filesystem::resize_file(first, 0);
+    }
+
     SECTION("readable buckets in an old short index can still be used")
     {
         std::filesystem::resize_file(index, (buckets - 1) * sizeof(uint16_t));
@@ -343,7 +348,7 @@ TEST_CASE("Damaged sector database files do not look like a fresh ledger",
 }
 
 
-TEST_CASE("A keychain can reopen only when every referenced shard is readable",
+TEST_CASE("A sector database reopens only when referenced keys and data fit on disk",
           "[ledger][chainstate][real]")
 {
     using Database = LLD::SectorDatabase<LLD::BinaryHashMap, LLD::BinaryLRU>;
@@ -384,6 +389,11 @@ TEST_CASE("A keychain can reopen only when every referenced shard is readable",
     {
         std::filesystem::resize_file(shard, 1);
     }
+    SECTION("only the later shard references a record beyond the end of the sector")
+    {
+        const auto sector = path / "datachain" / "_block.00000";
+        std::filesystem::resize_file(sector, std::filesystem::file_size(sector) - 1);
+    }
 
     Database db(name, flags, 1);
     REQUIRE(db.IsUsable() == usable);
@@ -395,6 +405,40 @@ TEST_CASE("A keychain can reopen only when every referenced shard is readable",
         REQUIRE(db.Read(second, value));
         CHECK(value == "value two");
     }
+}
+
+TEST_CASE("Key-only and erased entries need no sector data on reopen",
+          "[ledger][chainstate][real]")
+{
+    using Database = LLD::SectorDatabase<LLD::BinaryHashMap, LLD::BinaryLRU>;
+    const std::string name = "key-only-sector-regression";
+    const std::filesystem::path path = config::GetDataDir() + name;
+    REQUIRE_FALSE(std::filesystem::exists(path));
+    struct Cleanup
+    {
+        std::filesystem::path path;
+        ~Cleanup()
+        {
+            std::error_code error;
+            std::filesystem::remove_all(path, error);
+        }
+    } cleanup{path};
+
+    const auto flags = LLD::FLAGS::CREATE | LLD::FLAGS::FORCE;
+    const std::string erased = "erased";
+    const std::string marker = "key-only";
+    {
+        Database db(name, flags, 1);
+        REQUIRE(db.Write(erased, std::string("value")));
+        REQUIRE(db.Write(marker));
+        REQUIRE(db.Erase(erased, true));
+    }
+    std::filesystem::resize_file(path / "datachain" / "_block.00000", 0);
+
+    Database db(name, flags, 1);
+    REQUIRE(db.IsUsable());
+    CHECK(db.Exists(marker));
+    CHECK_FALSE(db.Exists(erased));
 }
 
 

@@ -83,6 +83,9 @@ namespace LLD
         /* The key level locking hashmap. */
         mutable std::vector<std::mutex> RECORD_MUTEX;
 
+        /** Check the indexed records in a shard against the available sector lengths. **/
+        bool ValidateSectorRanges(const std::string& strShard, uint32_t nShard, uint32_t nBuckets,
+                                  const std::vector<uint64_t>& vSectorSizes) const;
 
     public:
 
@@ -93,7 +96,8 @@ namespace LLD
 
         /** The Database Constructor. To determine file location and the Bytes per Record. **/
         BinaryHashMap(const std::string& strBaseLocationIn, const uint8_t nFlagsIn = FLAGS::APPEND,
-                      const uint64_t nBucketsIn = 256 * 256 * 64, bool fAllowEmpty = true);
+                      const uint64_t nBucketsIn = 256 * 256 * 64, bool fAllowEmpty = true,
+                      const std::vector<uint64_t>* pvSectorSizes = nullptr);
 
 
         /** Copy Constructor **/
@@ -142,10 +146,11 @@ namespace LLD
 
         /** Initialize
          *
-         *  Initialize the binary hash map keychain.
+         *  Initialize the binary hash map keychain. Sector databases supply the
+         *  file lengths in sector number order to validate data-bearing keys.
          *
          **/
-        void Initialize(bool fAllowEmpty = true);
+        void Initialize(bool fAllowEmpty = true, const std::vector<uint64_t>* pvSectorSizes = nullptr);
 
 
         /** Whether buckets have held records or the index could not be loaded. **/
