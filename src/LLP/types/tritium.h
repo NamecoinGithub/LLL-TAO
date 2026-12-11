@@ -536,6 +536,8 @@ namespace LLP
         /** Outstanding block recovery responses in wire request order. **/
         std::deque<BlockTxResponse> m_blockTxResponses;
         uint64_t m_nBlockRequestId = 0;
+        std::chrono::steady_clock::time_point m_nextBlockWindowWarning{};
+        uint64_t m_nDeferredBlockWindowRequests = 0;
 
         struct PendingTxRequest
         {
