@@ -309,9 +309,10 @@ Look for template age in logs:
 
 #### 6. Validate Falcon Keys
 
-Follow the [NexusMiner Falcon key guide](https://github.com/NamecoinGithub/NexusMiner/blob/MINER/docs/current/authentication/falcon-keygen-guide.md).
-Check that the configured key paths point to the intended pair before
-regenerating keys.
+Follow the [NexusMiner mining setup guide](https://github.com/NamecoinGithub/NexusMiner/blob/MINER/configs/README.md).
+Check that the configured public and private keys are the intended pair before
+regenerating them. NODE5 does not provide the node-side miner key whitelist
+mentioned in that guide.
 
 ---
 

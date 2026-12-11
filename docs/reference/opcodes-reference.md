@@ -1,5 +1,12 @@
 # LLP Protocol Opcodes Reference - Node Perspective
 
+> **Historical reference:** This document describes an obsolete protocol and
+> is not a wire specification for NODE5. In particular, its `MINER_AUTH`
+> handshake, opcode values, and node-side key whitelist are not current. See
+> the [opcode definitions](../../src/LLP/include/opcode_utility.h) and
+> [Falcon verification guide](../current/authentication/falcon-verification.md)
+> for current authentication.
+
 ## Table of Contents
 
 1. [Overview](#overview)
@@ -972,7 +979,7 @@ Total Size: 1+ bytes (depends on reason length)
 ### Miner Perspective
 - [NexusMiner Opcodes Reference](https://github.com/NamecoinGithub/NexusMiner/blob/MINER/docs/reference/opcodes-reference.md)
 - [NexusMiner Protocol Flow](https://github.com/NamecoinGithub/NexusMiner/blob/MINER/docs/current/mining-protocols/stateless-mining.md)
-- [NexusMiner Authentication](https://github.com/NamecoinGithub/NexusMiner/blob/MINER/docs/current/authentication/falcon-keygen-guide.md)
+- [NexusMiner Mining Setup](https://github.com/NamecoinGithub/NexusMiner/blob/MINER/configs/README.md) (NODE5 does not provide a node-side miner key whitelist)
 
 ### Node Documentation
 - [Stateless Mining Protocol](../current/mining/stateless-protocol.md)
@@ -983,8 +990,8 @@ Total Size: 1+ bytes (depends on reason length)
 - [Node Configuration Reference](nexus.conf.md)
 
 ### Source Code References
-- `src/LLP/include/llp_opcodes.h` - Opcode definitions
-- `src/LLP/stateless_miner_connection.cpp` - Packet handlers
+- `src/LLP/include/opcode_utility.h` - Opcode definitions
+- `src/LLP/stateless_miner.cpp` - Packet handlers
 - `src/LLP/include/stateless_miner.h` - Data structures
 - `src/TAO/Ledger/create.cpp` - Block template generation
 

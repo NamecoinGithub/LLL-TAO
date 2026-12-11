@@ -3,6 +3,8 @@
 To build the `NODE5` branch:
 
 ```sh
+sudo apt-get update
+sudo apt-get install -y git
 git clone --branch NODE5 https://github.com/NamecoinGithub/LLL-TAO.git
 cd LLL-TAO
 sudo bash contrib/devtools/install-build-deps.sh

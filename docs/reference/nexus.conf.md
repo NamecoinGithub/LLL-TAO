@@ -173,7 +173,7 @@ are not configuration switches on this branch.
 | `apithreads` | `8` | API worker threads. |
 | `apiremote` | `0` | Keep the API local unless deliberately configuring remote access. |
 | `apiddos` | `1` | Enable API connection/request scoring. |
-| `apicscore`, `apirscore` | `5`, `25` | API connection and request score thresholds. |
+| `apicscore`, `apirscore` | `5`, `5` | API connection and request score thresholds. |
 | `apitimespan`, `apitimeout` | `60`, `30` seconds | API scoring window and idle socket timeout. |
 | `rpcuser`, `rpcpassword` | Not set | Both credentials are needed to start legacy RPC in a wallet-enabled build. |
 | `rpcport` | `9336` / `8336` | Legacy RPC port (mainnet / testnet). |
