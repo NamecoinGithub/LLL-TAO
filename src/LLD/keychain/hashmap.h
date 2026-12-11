@@ -92,7 +92,8 @@ namespace LLD
 
 
         /** The Database Constructor. To determine file location and the Bytes per Record. **/
-        BinaryHashMap(const std::string& strBaseLocationIn, const uint8_t nFlagsIn = FLAGS::APPEND, const uint64_t nBucketsIn = 256 * 256 * 64);
+        BinaryHashMap(const std::string& strBaseLocationIn, const uint8_t nFlagsIn = FLAGS::APPEND,
+                      const uint64_t nBucketsIn = 256 * 256 * 64, bool fAllowEmpty = true);
 
 
         /** Copy Constructor **/
@@ -144,7 +145,7 @@ namespace LLD
          *  Initialize the binary hash map keychain.
          *
          **/
-        void Initialize();
+        void Initialize(bool fAllowEmpty = true);
 
 
         /** Whether buckets have held records or the index could not be loaded. **/

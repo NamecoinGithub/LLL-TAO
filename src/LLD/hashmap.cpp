@@ -44,7 +44,8 @@ namespace LLD
     }
 
     /* The Database Constructor. To determine file location and the Bytes per Record. */
-    BinaryHashMap::BinaryHashMap(const std::string& strBaseLocationIn, const uint8_t nFlagsIn, const uint64_t nBucketsIn)
+    BinaryHashMap::BinaryHashMap(const std::string& strBaseLocationIn, const uint8_t nFlagsIn,
+                                 const uint64_t nBucketsIn, bool fAllowEmpty)
     : KEY_MUTEX              ( )
     , strBaseLocation        (strBaseLocationIn)
     , fileCache              (new TemplateLRU<uint16_t, std::fstream*>(8))
@@ -56,7 +57,7 @@ namespace LLD
     , nFlags                 (nFlagsIn)
     , RECORD_MUTEX           (1024)
     {
-        Initialize();
+        Initialize(fAllowEmpty);
     }
 
 
@@ -181,21 +182,27 @@ namespace LLD
 
 
     /*  Read a key index from the disk hashmaps. */
-    void BinaryHashMap::Initialize()
+    void BinaryHashMap::Initialize(bool fAllowEmpty)
     {
         indexState = IndexState::Unusable;
         bool fShortIndex = false;
-
-        /* Create directories if they don't exist yet. */
-        if(!filesystem::exists(strBaseLocation) && filesystem::create_directories(strBaseLocation))
-            debug::log(0, FUNCTION, "Generated Path ", strBaseLocation);
 
         /* Build the hashmap indexes. */
         const std::string index = strBaseLocation + KEYCHAIN_FILE_PREFIX + "index";
         const bool fExistingIndex = filesystem::exists(index);
         uint64_t nTotalKeys = 0;
+        std::vector<uint64_t> vRequiredShardSizes;
         if(!fExistingIndex)
         {
+            if(!fAllowEmpty)
+            {
+                debug::error(FUNCTION, "missing hashmap index with existing or unreadable sector data ", index);
+                return;
+            }
+
+            if(!filesystem::exists(strBaseLocation) && filesystem::create_directories(strBaseLocation))
+                debug::log(0, FUNCTION, "Generated Path ", strBaseLocation);
+
             /* Do not replace a missing index if keychain files survived. */
             if(!filesystem::directory_has_no_entries(strBaseLocation, [](std::string_view) { return true; }))
             {
@@ -245,15 +252,36 @@ namespace LLD
             stream.close();
 
             /* Deserialize the values into memory index. */
-            for(uint32_t nBucket = 0; nBucket < HASHMAP_TOTAL_BUCKETS; ++nBucket)
+            /* Visit buckets in reverse so each shard gets the end of its highest referenced slot. */
+            for(uint32_t nEnd = HASHMAP_TOTAL_BUCKETS; nEnd > 0; --nEnd)
             {
+                const uint32_t nBucket = nEnd - 1;
                 std::copy((uint8_t *)&vIndex[nBucket * 2], (uint8_t *)&vIndex[nBucket * 2] + 2, (uint8_t *)&hashmap[nBucket]);
-
-                nTotalKeys += hashmap[nBucket];
+                const uint16_t nShards = hashmap[nBucket];
+                nTotalKeys += nShards;
+                if(nShards > vRequiredShardSizes.size())
+                    vRequiredShardSizes.resize(nShards, uint64_t(nEnd) * HASHMAP_KEY_ALLOCATION);
             }
 
             /* Debug output showing loading of disk index. */
             debug::log(0, FUNCTION, "Loaded Disk Index of ", vIndex.size(), " bytes and ", nTotalKeys, " keys");
+        }
+
+        if(!fAllowEmpty && nTotalKeys == 0)
+        {
+            debug::error(FUNCTION, "empty hashmap index with existing or unreadable sector data ", index);
+            return;
+        }
+
+        for(uint32_t nShard = 0; nShard < vRequiredShardSizes.size(); ++nShard)
+        {
+            const auto shard = NumberedFile(strBaseLocation, KEYCHAIN_FILE_PREFIX, nShard);
+            const int64_t nSize = filesystem::size(shard);
+            if(nSize < 0 || uint64_t(nSize) < vRequiredShardSizes[nShard])
+            {
+                debug::error(FUNCTION, "missing, unreadable, or truncated hashmap shard ", shard);
+                return;
+            }
         }
 
         /* Build the first hashmap index file if it doesn't exist. */

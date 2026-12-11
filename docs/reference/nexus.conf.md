@@ -818,8 +818,10 @@ successor, the node stops before starting network or staking services.
 Recreating genesis or rewriting the tip cannot repair transaction indexes or
 other chain state that may have been partially committed. If an LLD database
 cannot open safely, startup stops before replaying or clearing recovery
-journals. A full node creates genesis only when all consensus databases are
-empty, not when the ledger alone is missing.
+journals. This includes missing or truncated keychain shards and missing or
+empty keychains when sector data still exists. A full node creates genesis
+only when all consensus databases are empty, not when the ledger alone is
+missing.
 
 Stop the node and preserve a copy of the data directory and logs before
 recovery. Restore a known-good, consistent blockchain data backup or resync

@@ -162,6 +162,9 @@ namespace LLD
         /** Database Flags. **/
         uint8_t nFlags;
 
+    private:
+
+        void Initialize(uint64_t nBuckets);
 
     public:
 
@@ -173,14 +176,6 @@ namespace LLD
 
         /** Default Destructor **/
         virtual ~SectorDatabase();
-
-
-        /** Initialize
-         *
-         *  Initialize Sector Database.
-         *
-         **/
-        void Initialize();
 
 
         /** Whether the datachain or keychain has records or could not be verified empty. **/

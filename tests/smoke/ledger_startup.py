@@ -12,6 +12,11 @@ FIRST_SECTOR = Path("datachain/_block.00000")
 KEY_INDEX = Path("keychain/_hashmap.index")
 
 
+def set_first_bucket(index, count):
+    with index.open("r+b") as output:
+        output.write(count.to_bytes(2, sys.byteorder))
+
+
 def startup(binary, data, expected, message):
     child = subprocess.run(
         [binary, f"-datadir={data}", "-testnet=1", "-regtest=1", "-channelstats=1"],
@@ -41,11 +46,11 @@ def main(binary):
             (chain / name / "journal.dat").write_bytes(journal)
 
         register_sector = chain / "_REGISTER" / FIRST_SECTOR
+        index = chain / "_REGISTER" / KEY_INDEX
+        saved_index = index.with_suffix(".backup")
         later = register_sector.with_name("_block.00001")
         register_sector.rename(later)
         for damage in ("datachain gap", "missing keychain index"):
-            index = chain / "_REGISTER" / KEY_INDEX
-            saved_index = index.with_suffix(".backup")
             if damage == "missing keychain index":
                 later.rename(register_sector)
                 index.rename(saved_index)
@@ -60,6 +65,33 @@ def main(binary):
             else:
                 check(not register_sector.exists(), "Startup replaced the missing first sector")
 
+        for damage in ("missing later keychain shard", "missing entire keychain", "empty keychain"):
+            register_sector.write_bytes(genesis)
+            set_first_bucket(index, {
+                "missing later keychain shard": 2,
+                "missing entire keychain": 1,
+                "empty keychain": 0,
+            }[damage])
+            keychain = index.parent
+            saved_keychain = keychain.with_name("keychain.backup")
+            later_shard = keychain / "_hashmap.00001"
+            if damage == "missing entire keychain":
+                keychain.rename(saved_keychain)
+
+            startup(binary, data, 1, "journals were not replayed")
+            for name in CONSENSUS:
+                check((chain / name / "journal.dat").read_bytes() == journal,
+                      f"{damage}: startup changed the {name} journal")
+            check(register_sector.read_bytes() == genesis, f"{damage}: startup changed surviving sector data")
+            if damage == "missing entire keychain":
+                check(not keychain.exists(), "Startup recreated the missing keychain")
+                saved_keychain.rename(keychain)
+            elif damage == "missing later keychain shard":
+                check(not later_shard.exists(), "Startup recreated the missing keychain shard")
+
+            set_first_bucket(index, 0)
+            register_sector.write_bytes(b"")
+
         # A non-ledger open failure must still stop startup without journals.
         for name in CONSENSUS:
             (chain / name / "journal.dat").unlink()
@@ -73,12 +105,15 @@ def main(binary):
             if name == "_LEDGER":
                 continue
             sector = chain / name / FIRST_SECTOR
+            index = chain / name / KEY_INDEX
             check(sector.stat().st_size == 0, f"Unexpected data in clean {name} fixture")
             sector.write_bytes(genesis)
+            set_first_bucket(index, 1)
             startup(binary, data, 1, "failed to read genesis from an existing chain database")
             check((ledger / FIRST_SECTOR).stat().st_size == 0,
                   f"Startup recreated genesis alongside surviving {name} data")
             sector.write_bytes(b"")
+            set_first_bucket(index, 0)
 
 
 if __name__ == "__main__":

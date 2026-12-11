@@ -343,6 +343,61 @@ TEST_CASE("Damaged sector database files do not look like a fresh ledger",
 }
 
 
+TEST_CASE("A keychain can reopen only when every referenced shard is readable",
+          "[ledger][chainstate][real]")
+{
+    using Database = LLD::SectorDatabase<LLD::BinaryHashMap, LLD::BinaryLRU>;
+    const std::string name = "keychain-shard-regression";
+    const std::filesystem::path path = config::GetDataDir() + name;
+    REQUIRE_FALSE(std::filesystem::exists(path));
+    struct Cleanup
+    {
+        std::filesystem::path path;
+        ~Cleanup()
+        {
+            std::error_code error;
+            std::filesystem::remove_all(path, error);
+        }
+    } cleanup{path};
+
+    const auto flags = LLD::FLAGS::CREATE | LLD::FLAGS::FORCE;
+    const std::string first = "first";
+    const std::string second = "second";
+    {
+        Database db(name, flags, 1);
+        REQUIRE(db.Write(first, std::string("value one")));
+        REQUIRE(db.Write(second, std::string("value two")));
+    }
+
+    const auto shard = path / "keychain" / "_hashmap.00001";
+    REQUIRE(std::filesystem::exists(shard));
+    bool usable = false;
+    SECTION("both colliding keys survive a healthy reopen")
+    {
+        usable = true;
+    }
+    SECTION("the later shard is missing")
+    {
+        REQUIRE(std::filesystem::remove(shard));
+    }
+    SECTION("the later shard cannot fit its referenced slot")
+    {
+        std::filesystem::resize_file(shard, 1);
+    }
+
+    Database db(name, flags, 1);
+    REQUIRE(db.IsUsable() == usable);
+    if(usable)
+    {
+        std::string value;
+        REQUIRE(db.Read(first, value));
+        CHECK(value == "value one");
+        REQUIRE(db.Read(second, value));
+        CHECK(value == "value two");
+    }
+}
+
+
 /* ===========================================================================
  * TEST 1 — TxnCommit returns false when no active transaction exists
  * ===========================================================================

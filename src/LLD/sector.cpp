@@ -42,7 +42,7 @@ namespace LLD
     , strName(strNameIn)
     , runtime()
     , pTransaction(nullptr)
-    , pSectorKeys(new KeychainType((config::GetDataDir() + strName + "/keychain/"), nFlagsIn, nBucketsIn))
+    , pSectorKeys(nullptr)
     , cachePool(new CacheType(nCacheIn))
     , fileCache(new TemplateLRU<uint32_t, std::fstream*>(8))
     , nCurrentFile(0)
@@ -63,7 +63,7 @@ namespace LLD
             nFlags |= FLAGS::READONLY;
 
         /* Initialize the Database. */
-        Initialize();
+        Initialize(nBucketsIn);
 
         if(config::GetBoolArg("-runtime", false))
         {
@@ -105,11 +105,12 @@ namespace LLD
 
     /*  Initialize Sector Database. */
     template<class KeychainType, class CacheType>
-    void SectorDatabase<KeychainType, CacheType>::Initialize()
+    void SectorDatabase<KeychainType, CacheType>::Initialize(uint64_t nBuckets)
     {
         fDatachainUsable = false;
         nCurrentFile = 0;
         nCurrentFileSize = 0;
+        bool fHasSectorData = false;
 
         /* Create directories if they don't exist yet. */
         if(nFlags & FLAGS::CREATE && !filesystem::exists(strBaseLocation) && filesystem::create_directories(strBaseLocation))
@@ -129,35 +130,41 @@ namespace LLD
                 fDatachainUsable = NoNumberedFilesFrom(strBaseLocation, SECTOR_FILE_PREFIX, nCurrentFile);
                 if(!fDatachainUsable)
                     debug::error(FUNCTION, "missing or unreadable sector ", strPath);
-                else if(nCurrentFile == 0)
-                {
-                    if(pSectorKeys->MayHaveRecords())
-                    {
-                        fDatachainUsable = false;
-                        debug::error(FUNCTION, "missing first sector with existing or unreadable keychain ", strPath);
-                    }
-                    else
-                    {
-                        std::ofstream stream(strPath, std::ios::binary | std::ios::out | std::ios::trunc);
-                        stream.close();
-                        if(!stream)
-                        {
-                            fDatachainUsable = false;
-                            debug::error(FUNCTION, "could not create first sector ", strPath);
-                        }
-                    }
-                }
-                else
-                    --nCurrentFile;
-
                 break;
             }
 
             /* Get the Binary Size. */
             nCurrentFileSize = nSize;
+            fHasSectorData |= nSize != 0;
 
             /* Increment the Current File */
             ++nCurrentFile;
+        }
+
+        /* Do not recreate a lost keychain over surviving sector data. */
+        pSectorKeys = new KeychainType(config::GetDataDir() + strName + "/keychain/", nFlags, nBuckets,
+                                      fDatachainUsable && !fHasSectorData);
+
+        if(nCurrentFile > 0)
+            --nCurrentFile;
+        else if(fDatachainUsable)
+        {
+            const auto first = NumberedFile(strBaseLocation, SECTOR_FILE_PREFIX, 0);
+            if(pSectorKeys->MayHaveRecords())
+            {
+                fDatachainUsable = false;
+                debug::error(FUNCTION, "missing first sector with existing or unreadable keychain ", first);
+            }
+            else
+            {
+                std::ofstream stream(first, std::ios::binary | std::ios::out | std::ios::trunc);
+                stream.close();
+                if(!stream)
+                {
+                    fDatachainUsable = false;
+                    debug::error(FUNCTION, "could not create first sector ", first);
+                }
+            }
         }
 
         pTransaction = nullptr;
