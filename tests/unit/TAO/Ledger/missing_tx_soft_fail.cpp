@@ -5422,9 +5422,9 @@ TEST_CASE("Failed orphan predecessor requests are retried when a peer has capaci
     SECTION("A full peer is retried after a reply frees a slot")
     {
         REQUIRE(LLD::Ledger->WriteTx(hashOther, other));
-        REQUIRE(requester.RequestTritiumTransaction(hashOther));
+        REQUIRE(requester.RequestTritiumTransaction(hashOther) == Node::TxRequestResult::QUEUED);
         for(uint32_t n = 1; n < 64; ++n)
-            REQUIRE(requester.RequestTritiumTransaction(uint512_t(n)));
+            REQUIRE(requester.RequestTritiumTransaction(uint512_t(n)) == Node::TxRequestResult::QUEUED);
         const auto full = requester.PACKETS.load();
         pool.RetryOrphanRequests(requester);
         REQUIRE(requester.PACKETS.load() == full);
@@ -5504,7 +5504,7 @@ TEST_CASE("Failed orphan predecessor requests are retried when a peer has capaci
     }
 }
 
-TEST_CASE("A peer can answer a standalone predecessor GET before transaction subscription",
+TEST_CASE("Standalone predecessor GETs work before transaction subscription",
     "[ledger][process][predecessor-response]")
 {
     using Node = LLP::TritiumNode;
@@ -5516,7 +5516,8 @@ TEST_CASE("A peer can answer a standalone predecessor GET before transaction sub
     REQUIRE(LLD::Ledger->WriteTx(hash, predecessor));
 
     int fds[2] = {-1, -1};
-    Node requester;
+    const auto requesterPeer = std::make_shared<Node>();
+    Node& requester = *requesterPeer;
     Node responder;
     struct Cleanup
     {
@@ -5526,6 +5527,7 @@ TEST_CASE("A peer can answer a standalone predecessor GET before transaction sub
         uint512_t hash;
         ~Cleanup()
         {
+            requester.fCONNECTED.store(false);
             requester.fd = responder.fd = -1;
             for(int fd : fds)
                 if(fd >= 0)
@@ -5547,6 +5549,7 @@ TEST_CASE("A peer can answer a standalone predecessor GET before transaction sub
     {
         while(from.Buffered() > 0)
             REQUIRE(from.Flush() > 0);
+        to.ResetPacket();
         to.ReadPacket();
         REQUIRE(to.PacketComplete());
         REQUIRE(to.INCOMING.MESSAGE == message);
@@ -5554,9 +5557,9 @@ TEST_CASE("A peer can answer a standalone predecessor GET before transaction sub
 
     SECTION("Only the requesting connection can consume the reply, once")
     {
-        REQUIRE(requester.RequestTritiumTransaction(hash));
+        REQUIRE(requester.RequestTritiumTransaction(hash) == Node::TxRequestResult::QUEUED);
         const auto sent = requester.PACKETS.load();
-        REQUIRE(requester.RequestTritiumTransaction(hash));
+        REQUIRE(requester.RequestTritiumTransaction(hash) == Node::TxRequestResult::PENDING);
         REQUIRE(requester.PACKETS.load() == sent);
         readPacket(requester, responder, Node::ACTION::GET);
         REQUIRE(responder.ProcessPacket());
@@ -5570,7 +5573,7 @@ TEST_CASE("A peer can answer a standalone predecessor GET before transaction sub
 
     SECTION("A pending GET does not authorize an unrelated transaction")
     {
-        REQUIRE(requester.RequestTritiumTransaction(uint512_t(0x73205)));
+        REQUIRE(requester.RequestTritiumTransaction(uint512_t(0x73205)) == Node::TxRequestResult::QUEUED);
         REQUIRE(responder.PushMessage(Node::TYPES::TRANSACTION, uint8_t(Node::SPECIFIER::TRITIUM), predecessor));
         readPacket(responder, requester, Node::TYPES::TRANSACTION);
         REQUIRE_FALSE(requester.ProcessPacket());
@@ -5579,9 +5582,9 @@ TEST_CASE("A peer can answer a standalone predecessor GET before transaction sub
     SECTION("A failed send does not authorize a reply")
     {
         requester.fd = -1;
-        const bool sent = requester.RequestTritiumTransaction(hash);
+        const auto result = requester.RequestTritiumTransaction(hash);
         requester.fd = fds[0];
-        REQUIRE_FALSE(sent);
+        REQUIRE(result == Node::TxRequestResult::DEFERRED);
         REQUIRE(responder.PushMessage(Node::TYPES::TRANSACTION, uint8_t(Node::SPECIFIER::TRITIUM), predecessor));
         readPacket(responder, requester, Node::TYPES::TRANSACTION);
         REQUIRE_FALSE(requester.ProcessPacket());
@@ -5589,16 +5592,103 @@ TEST_CASE("A peer can answer a standalone predecessor GET before transaction sub
 
     SECTION("A full request queue retains its pending replies")
     {
-        REQUIRE(requester.RequestTritiumTransaction(hash));
+        REQUIRE(requester.RequestTritiumTransaction(hash) == Node::TxRequestResult::QUEUED);
         for(uint32_t n = 1; n < 64; ++n)
-            REQUIRE(requester.RequestTritiumTransaction(uint512_t(n)));
-        REQUIRE_FALSE(requester.RequestTritiumTransaction(uint512_t(64)));
+            REQUIRE(requester.RequestTritiumTransaction(uint512_t(n)) == Node::TxRequestResult::QUEUED);
+        REQUIRE(requester.RequestTritiumTransaction(uint512_t(64)) == Node::TxRequestResult::DEFERRED);
 
         readPacket(requester, responder, Node::ACTION::GET);
         REQUIRE(responder.ProcessPacket());
         readPacket(responder, requester, Node::TYPES::TRANSACTION);
         REQUIRE(requester.ProcessPacket());
-        REQUIRE(requester.RequestTritiumTransaction(uint512_t(64)));
+        REQUIRE(requester.RequestTritiumTransaction(uint512_t(64)) == Node::TxRequestResult::QUEUED);
+    }
+
+    SECTION("Block data does not consume an overlapping standalone GET")
+    {
+        TAO::Ledger::TritiumBlock block;
+        block.nVersion = 7;
+        block.nChannel = 2;
+        block.nHeight = 201;
+        block.nNonce = 0x73206;
+        block.producer = predecessor;
+        block.vtx.emplace_back(TAO::Ledger::TRANSACTION::TRITIUM, hash);
+        const uint1024_t hashBlock = block.GetHash();
+        struct BlockCleanup
+        {
+            uint1024_t hash;
+            ~BlockCleanup() { LLD::Ledger->EraseBlock(hash); }
+        } blockCleanup{hashBlock};
+        REQUIRE(LLD::Ledger->WriteBlock(hashBlock, TAO::Ledger::BlockState(block)));
+
+        requester.OpenTxResponseWindow(LLP::TxResponseKind::GET, hashBlock);
+        REQUIRE(requester.PushMessage(Node::ACTION::GET, uint8_t(Node::SPECIFIER::TRANSACTIONS),
+            uint8_t(Node::TYPES::BLOCK), hashBlock));
+        REQUIRE(requester.RequestTritiumTransaction(hash) == Node::TxRequestResult::QUEUED);
+
+        readPacket(requester, responder, Node::ACTION::GET);
+        REQUIRE(responder.ProcessPacket());
+        readPacket(requester, responder, Node::ACTION::GET);
+        REQUIRE(responder.ProcessPacket());
+
+        readPacket(responder, requester, Node::TYPES::TRANSACTION);
+        REQUIRE(requester.ProcessPacket());
+        readPacket(responder, requester, Node::TYPES::BLOCK);
+        REQUIRE(requester.ProcessPacket());
+        readPacket(responder, requester, Node::TYPES::TRANSACTION);
+        REQUIRE(requester.ProcessPacket());
+        REQUIRE_FALSE(requester.ProcessPacket());
+    }
+
+    SECTION("Unknown ancestors retain their retry budget when no new GET is sent")
+    {
+        using namespace TAO::Ledger;
+        using namespace TAO::Operation;
+        using namespace TAO::Register;
+
+        Mempool pool;
+        Transaction conflict;
+        conflict.hashGenesis = Credentials::Genesis("unknown-ancestor-request-budget");
+        conflict.nSequence = 1;
+        conflict.hashPrevTx = hash;
+        conflict.nTimestamp = runtime::unifiedtimestamp();
+        conflict.nKeyType = SIGNATURE::BRAINPOOL;
+        conflict.nNextType = SIGNATURE::BRAINPOOL;
+        conflict.NextHash(LLC::GetRand512());
+        const Address address(Address::OBJECT);
+        Object object;
+        object << std::string("value") << uint8_t(TYPES::MUTABLE) << uint8_t(TYPES::UINT8_T) << uint8_t(1);
+        conflict[0] << uint8_t(OP::CREATE) << address << uint8_t(REGISTER::OBJECT) << object.GetState();
+        REQUIRE(conflict.Build());
+        conflict.Sign(LLC::GetRand512());
+        struct LastCleanup
+        {
+            uint256_t genesis;
+            ~LastCleanup() { LLD::Ledger->EraseLast(genesis); }
+        } lastCleanup{conflict.hashGenesis};
+        REQUIRE(LLD::Ledger->WriteLast(conflict.hashGenesis, uint512_t(0x73207)));
+        REQUIRE_FALSE(pool.Accept(conflict));
+        Transaction found;
+        bool conflicted = false;
+        REQUIRE(pool.Get(conflict.GetHash(), found, conflicted));
+        REQUIRE(conflicted);
+
+        requester.fCONNECTED.store(true);
+        const bool full = GENERATE(true, false);
+        if(full)
+        {
+            for(uint32_t n = 1; n <= 64; ++n)
+                REQUIRE(requester.RequestTritiumTransaction(uint512_t(n)) == Node::TxRequestResult::QUEUED);
+        }
+        else
+            REQUIRE(requester.RequestTritiumTransaction(hash) == Node::TxRequestResult::QUEUED);
+
+        const auto sent = requester.PACKETS.load();
+        for(uint32_t n = 0; n <= MAX_UNKNOWN_ANCESTOR_RETRIES; ++n)
+            pool.Check(requesterPeer);
+        REQUIRE(requester.PACKETS.load() == sent);
+        REQUIRE(pool.Get(conflict.GetHash(), found, conflicted));
+        REQUIRE(conflicted);
     }
 }
 

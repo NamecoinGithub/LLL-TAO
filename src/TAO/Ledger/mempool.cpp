@@ -483,7 +483,7 @@ namespace TAO
                             /* Ask the random node for our orphan data. */
                             if(pCheck && pCheck->Connected())
                             {
-                                if(pCheck->RequestTritiumTransaction(tx.hashPrevTx))
+                                if(pCheck->RequestTritiumTransaction(tx.hashPrevTx) != LLP::TritiumNode::TxRequestResult::DEFERRED)
                                     setOrphanRequestsToRetry.erase(tx.hashPrevTx);
                             }
                             else
@@ -850,7 +850,7 @@ namespace TAO
             auto it = setOrphanRequestsToRetry.begin();
             while(it != setOrphanRequestsToRetry.end() && nRetried < MAX_ORPHAN_REQUEST_RETRIES_PER_PING)
             {
-                if(!peer.RequestTritiumTransaction(*it))
+                if(peer.RequestTritiumTransaction(*it) == LLP::TritiumNode::TxRequestResult::DEFERRED)
                     break;
 
                 it = setOrphanRequestsToRetry.erase(it);
@@ -1177,7 +1177,7 @@ namespace TAO
 
 
         /* Check the memory pool for consistency. */
-        void Mempool::Check()
+        void Mempool::Check(const std::shared_ptr<LLP::TritiumNode>& requestPeer)
         {
             RECURSIVE(MUTEX);
 
@@ -1587,20 +1587,13 @@ namespace TAO
                                 " action=retain_and_retry (UNKNOWN)");
                         }
 
-                        /* Actively re-request the missing predecessor transaction
-                         * from a random connected peer.  This mirrors the GET
-                         * request already issued for a brand-new orphan in
-                         * Accept(), giving a stuck sync a concrete chance to
-                         * close the gap rather than depending solely on the
-                         * unrelated block-level sync catching up on its own. */
-                        if(LLP::TRITIUM_SERVER)
-                        {
-                            const std::shared_ptr<LLP::TritiumNode> pRandom =
-                                LLP::TRITIUM_SERVER->RandomConnection();
+                        const auto peer = requestPeer ? requestPeer
+                            : (LLP::TRITIUM_SERVER ? LLP::TRITIUM_SERVER->RandomConnection() : nullptr);
 
-                            if(pRandom && pRandom->Connected())
-                                pRandom->RequestTritiumTransaction(tInfo.hashPrevTx);
-                        }
+                        /* Later sweeps retry when a new GET cannot be queued. */
+                        if(!peer || !peer->Connected() || peer->RequestTritiumTransaction(tInfo.hashPrevTx)
+                            != LLP::TritiumNode::TxRequestResult::QUEUED)
+                            continue;
 
                         /* Bound and increment the retry counter for this genesis. */
                         if(mapUnknownAncestorRetries.size() >= MAX_CONFLICTS_MAP_ENTRIES)

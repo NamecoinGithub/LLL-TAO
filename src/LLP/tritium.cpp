@@ -3551,6 +3551,7 @@ namespace LLP
                 /* Without a subscription or block response window, only the
                  * exact reply to a pending standalone Tritium GET is allowed. */
                 bool fAuthorized = (nSubscriptions & SUBSCRIPTION::TRANSACTION) != 0;
+                bool fAuthorizedByBlock = false;
                 if(!fAuthorized)
                 {
                     bool fPendingRequest = false;
@@ -3560,7 +3561,8 @@ namespace LLP
                         {
                             const uint64_t nNow = runtime::timestamp();
                             TxResponseCloseReason eReason;
-                            fAuthorized = CheckAndUseTxResponseWindow(m_txRespWindow, nNow, &eReason);
+                            fAuthorizedByBlock = CheckAndUseTxResponseWindow(m_txRespWindow, nNow, &eReason);
+                            fAuthorized = fAuthorizedByBlock;
                             if(!fAuthorized)
                             {
                                 /* Window was active but is now closed due to expiry or budget. */
@@ -3648,6 +3650,8 @@ namespace LLP
                         /* Cache our txid. */
                         const uint512_t hashTx = tx.GetHash();
 
+                        /* A block response and a standalone GET can both return this tx. */
+                        if(!fAuthorizedByBlock)
                         {
                             LOCK(m_txRespWindowMutex);
                             const auto request = m_pendingTxRequests.find(hashTx);
@@ -4625,7 +4629,7 @@ namespace LLP
 
 
 
-    bool TritiumNode::RequestTritiumTransaction(const uint512_t& hashTx)
+    TritiumNode::TxRequestResult TritiumNode::RequestTritiumTransaction(const uint512_t& hashTx)
     {
         /* Hold the lock through queueing so a fast reply cannot be checked
          * before the request is registered. */
@@ -4634,23 +4638,23 @@ namespace LLP
         std::erase_if(m_pendingTxRequests, [now](const auto& request) { return request.second <= now; });
 
         if(m_pendingTxRequests.count(hashTx))
-            return true;
+            return TxRequestResult::PENDING;
 
         if(m_pendingTxRequests.size() >= MAX_PENDING_TX_REQUESTS_PER_PEER)
         {
             debug::log(2, NODE, "standalone transaction GET limit reached: ", hashTx.SubString());
-            return false;
+            return TxRequestResult::DEFERRED;
         }
 
         if(!PushMessage(ACTION::GET, uint8_t(TYPES::TRANSACTION), hashTx))
         {
             debug::log(2, NODE, "standalone transaction GET could not be queued: ", hashTx.SubString());
-            return false;
+            return TxRequestResult::DEFERRED;
         }
 
         m_pendingTxRequests.emplace(hashTx, std::chrono::steady_clock::now()
             + std::chrono::seconds(TX_RESPONSE_WINDOW_GET_TTL_SECONDS));
-        return true;
+        return TxRequestResult::QUEUED;
     }
 
 

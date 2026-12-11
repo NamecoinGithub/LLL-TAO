@@ -871,8 +871,10 @@ namespace LLP
         /** Close a GET window only when its requested block was received. **/
         void CloseTxResponseWindowForBlock(const uint1024_t& hashBlock);
 
+        enum class TxRequestResult { DEFERRED, PENDING, QUEUED };
+
         /** Queue a standalone Tritium transaction GET, or coalesce a pending GET for the same hash. **/
-        bool RequestTritiumTransaction(const uint512_t& hashTx);
+        TxRequestResult RequestTritiumTransaction(const uint512_t& hashTx);
 
 
         /** NewMessage
