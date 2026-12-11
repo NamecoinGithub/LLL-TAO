@@ -308,6 +308,14 @@ TEST_CASE("Damaged sector database files do not look like a fresh ledger",
         std::filesystem::resize_file(index, sizeof(uint16_t));
     }
 
+    SECTION("a complete but zeroed index disagrees with surviving keychain records")
+    {
+        std::filesystem::resize_file(first, 0);
+        std::ofstream zeroed(index, std::ios::binary | std::ios::trunc);
+        const std::string zeros(buckets * 4, '\0');
+        REQUIRE(zeroed.write(zeros.data(), zeros.size()).good());
+    }
+
     SECTION("readable buckets in an old short index can still be used")
     {
         std::filesystem::resize_file(index, (buckets - 1) * sizeof(uint16_t));
@@ -320,6 +328,7 @@ TEST_CASE("Damaged sector database files do not look like a fresh ledger",
     const auto laterSize = hasLater ? std::filesystem::file_size(later) : 0;
     Database db(name, flags, buckets);
     CHECK(db.HasStoredRecords());
+    CHECK(db.IsUsable() == readableTip);
     uint1024_t tip;
     CHECK(db.Read(bestKey, tip) == readableTip);
     if(readableTip)

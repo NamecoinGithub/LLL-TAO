@@ -24,7 +24,6 @@ ________________________________________________________________________________
 #include <cstring>
 #include <iostream>
 #include <fstream>
-#include <string_view>
 
 #include <Util/include/debug.h>
 #include <Util/include/filesystem.h>
@@ -190,14 +189,15 @@ namespace filesystem
         return stat(strPath.c_str(), &statbuf) == 0;
     }
 
-    bool directory_is_empty(const std::string& strPath, const std::string& strPrefix, const std::string& strIgnore)
+    bool directory_has_no_entries(const std::string& strPath,
+                                  const std::function<bool(std::string_view)>& matches)
     {
         if(strPath.empty())
             return false;
 
         const auto Matches = [&](std::string_view name)
         {
-            return name != "." && name != ".." && name != strIgnore && name.starts_with(strPrefix);
+            return name != "." && name != ".." && matches(name);
         };
 
     #ifdef WIN32

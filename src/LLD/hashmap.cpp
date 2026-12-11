@@ -13,6 +13,7 @@ ________________________________________________________________________________
 
 #include <LLD/keychain/hashmap.h>
 #include <LLD/include/enum.h>
+#include <LLD/include/storage_files.h>
 #include <LLD/include/version.h>
 #include <LLD/hash/xxh3.h>
 
@@ -22,10 +23,25 @@ ________________________________________________________________________________
 #include <Util/include/hex.h>
 
 #include <algorithm>
-#include <iomanip>
+#include <array>
+#include <memory>
 
 namespace LLD
 {
+
+    static bool IsZeroFilled(const std::string& path)
+    {
+        std::ifstream stream(path, std::ios::binary);
+        std::array<char, 64 * 1024> bytes;
+        do
+        {
+            stream.read(bytes.data(), bytes.size());
+            if(std::any_of(bytes.begin(), bytes.begin() + stream.gcount(), [](char byte) { return byte != 0; }))
+                return false;
+        } while(stream);
+
+        return stream.eof() && !stream.bad();
+    }
 
     /* The Database Constructor. To determine file location and the Bytes per Record. */
     BinaryHashMap::BinaryHashMap(const std::string& strBaseLocationIn, const uint8_t nFlagsIn, const uint64_t nBucketsIn)
@@ -175,11 +191,13 @@ namespace LLD
             debug::log(0, FUNCTION, "Generated Path ", strBaseLocation);
 
         /* Build the hashmap indexes. */
-        std::string index = debug::safe_printstr(strBaseLocation, "_hashmap.index");
-        if(!filesystem::exists(index))
+        const std::string index = strBaseLocation + KEYCHAIN_FILE_PREFIX + "index";
+        const bool fExistingIndex = filesystem::exists(index);
+        uint64_t nTotalKeys = 0;
+        if(!fExistingIndex)
         {
             /* Do not replace a missing index if keychain files survived. */
-            if(!filesystem::directory_is_empty(strBaseLocation))
+            if(!filesystem::directory_has_no_entries(strBaseLocation, [](std::string_view) { return true; }))
             {
                 debug::error(FUNCTION, "missing hashmap index in nonempty or unreadable keychain ", strBaseLocation);
                 return;
@@ -227,7 +245,6 @@ namespace LLD
             stream.close();
 
             /* Deserialize the values into memory index. */
-            uint32_t nTotalKeys = 0;
             for(uint32_t nBucket = 0; nBucket < HASHMAP_TOTAL_BUCKETS; ++nBucket)
             {
                 std::copy((uint8_t *)&vIndex[nBucket * 2], (uint8_t *)&vIndex[nBucket * 2] + 2, (uint8_t *)&hashmap[nBucket]);
@@ -240,9 +257,23 @@ namespace LLD
         }
 
         /* Build the first hashmap index file if it doesn't exist. */
-        std::string file = debug::safe_printstr(strBaseLocation, "_hashmap.", std::setfill('0'), std::setw(5), 0u);
+        const std::string file = NumberedFile(strBaseLocation, KEYCHAIN_FILE_PREFIX, 0);
+        if(fExistingIndex && nTotalKeys == 0
+            && (!NoNumberedFilesFrom(strBaseLocation, KEYCHAIN_FILE_PREFIX, 1)
+                || (filesystem::exists(file) && !IsZeroFilled(file))))
+        {
+            debug::error(FUNCTION, "hashmap files do not match empty index ", index);
+            return;
+        }
+
         if(!filesystem::exists(file))
         {
+            if(nTotalKeys != 0 || !NoNumberedFilesFrom(strBaseLocation, KEYCHAIN_FILE_PREFIX, 0))
+            {
+                debug::error(FUNCTION, "missing or unreadable first hashmap file ", file);
+                return;
+            }
+
             /* Build a vector with empty bytes to flush to disk. */
             std::vector<uint8_t> vSpace(static_cast<std::size_t>(HASHMAP_TOTAL_BUCKETS) * HASHMAP_KEY_ALLOCATION, 0);
 
@@ -250,16 +281,28 @@ namespace LLD
             std::fstream stream(file, std::ios::out | std::ios::binary | std::ios::trunc);
             stream.write((char*)&vSpace[0], vSpace.size());
             stream.close();
+            if(!stream)
+            {
+                debug::error(FUNCTION, "could not create hashmap file ", file);
+                return;
+            }
 
             /* Debug output showing generating of the hashmap file. */
             debug::log(0, FUNCTION, "Generated Disk Hash Map 0 of ", vSpace.size(), " bytes");
         }
 
         /* Create the stream index object. */
-        pindex = new std::fstream(index, std::ios::in | std::ios::out | std::ios::binary);
+        auto indexStream = std::make_unique<std::fstream>(index, std::ios::in | std::ios::out | std::ios::binary);
+        auto keyStream = std::make_unique<std::fstream>(file, std::ios::in | std::ios::out | std::ios::binary);
+        if(!*indexStream || !*keyStream)
+        {
+            debug::error(FUNCTION, "could not open hashmap files in ", strBaseLocation);
+            return;
+        }
 
         /* Load the stream object into the stream LRU cache. */
-        fileCache->Put(0, new std::fstream(file, std::ios::in | std::ios::out | std::ios::binary));
+        pindex = indexStream.release();
+        fileCache->Put(0, keyStream.release());
         indexState = fShortIndex ? IndexState::Short : IndexState::Complete;
     }
 
@@ -293,7 +336,7 @@ namespace LLD
             if(!fileCache->Get(i, pstream))
             {
                 /* Set the new stream pointer. */
-                std::string filename = debug::safe_printstr(strBaseLocation, "_hashmap.", std::setfill('0'), std::setw(5), i);
+                std::string filename = NumberedFile(strBaseLocation, KEYCHAIN_FILE_PREFIX, i);
 
                 pstream = new std::fstream(filename, std::ios::in | std::ios::out | std::ios::binary);
                 if(!pstream->is_open())
@@ -308,7 +351,7 @@ namespace LLD
 
             /* Check that file is open. */
             if(!pstream->is_open())
-                pstream->open(debug::safe_printstr(strBaseLocation, "_hashmap.", std::setfill('0'), std::setw(5), i), std::ios::in | std::ios::out | std::ios::binary);
+                pstream->open(NumberedFile(strBaseLocation, KEYCHAIN_FILE_PREFIX, i), std::ios::in | std::ios::out | std::ios::binary);
 
             /* Seek to the hashmap index in file. */
             pstream->seekg(nFilePos, std::ios::beg);
@@ -375,7 +418,7 @@ namespace LLD
                 std::fstream* pstream;
                 if(!fileCache->Get(i, pstream))
                 {
-                    std::string filename = debug::safe_printstr(strBaseLocation, "_hashmap.", std::setfill('0'), std::setw(5), i);
+                    std::string filename = NumberedFile(strBaseLocation, KEYCHAIN_FILE_PREFIX, i);
 
                     /* Set the new stream pointer. */
                     pstream = new std::fstream(filename, std::ios::in | std::ios::out | std::ios::binary);
@@ -392,7 +435,7 @@ namespace LLD
 
                 /* Check that file is open. */
                 if(!pstream->is_open())
-                    pstream->open(debug::safe_printstr(strBaseLocation, "_hashmap.", std::setfill('0'), std::setw(5), i), std::ios::in | std::ios::out | std::ios::binary);
+                    pstream->open(NumberedFile(strBaseLocation, KEYCHAIN_FILE_PREFIX, i), std::ios::in | std::ios::out | std::ios::binary);
 
                 /* Seek to the hashmap index in file. */
                 pstream->seekg (nFilePos, std::ios::beg);
@@ -414,7 +457,7 @@ namespace LLD
                     std::fstream* pstream;
                     if(!fileCache->Get(i, pstream))
                     {
-                        std::string filename = debug::safe_printstr(strBaseLocation, "_hashmap.", std::setfill('0'), std::setw(5), i);
+                        std::string filename = NumberedFile(strBaseLocation, KEYCHAIN_FILE_PREFIX, i);
 
                         /* Set the new stream pointer. */
                         pstream = new std::fstream(filename, std::ios::in | std::ios::out | std::ios::binary);
@@ -431,7 +474,7 @@ namespace LLD
 
                     /* Check that file is open. */
                     if(!pstream->is_open())
-                        pstream->open(debug::safe_printstr(strBaseLocation, "_hashmap.", std::setfill('0'), std::setw(5), i), std::ios::in | std::ios::out | std::ios::binary);
+                        pstream->open(NumberedFile(strBaseLocation, KEYCHAIN_FILE_PREFIX, i), std::ios::in | std::ios::out | std::ios::binary);
 
 
                     /* Handle the disk writing operations. */
@@ -458,7 +501,7 @@ namespace LLD
         }
 
         /* Create a new disk hashmap object in linked list if it doesn't exist. */
-        std::string file = debug::safe_printstr(strBaseLocation, "_hashmap.", std::setfill('0'), std::setw(5), hashmap[nBucket]);
+        std::string file = NumberedFile(strBaseLocation, KEYCHAIN_FILE_PREFIX, hashmap[nBucket]);
         if(!filesystem::exists(file))
         {
             /* Blank vector to write empty space in new disk file. */
@@ -510,7 +553,7 @@ namespace LLD
 
         /* Check index file handle is open. */
         if(!pindex->is_open())
-            pindex->open(debug::safe_printstr(strBaseLocation, "_hashmap.index"), std::ios::in | std::ios::out | std::ios::binary);
+            pindex->open(strBaseLocation + KEYCHAIN_FILE_PREFIX + "index", std::ios::in | std::ios::out | std::ios::binary);
 
         /* Seek to the index position. */
         pindex->seekp((nBucket * 2), std::ios::beg);
@@ -550,7 +593,7 @@ namespace LLD
 
         /* Check index file handle is open. */
         if(!pindex->is_open())
-            pindex->open(debug::safe_printstr(strBaseLocation, "_hashmap.index"), std::ios::in | std::ios::out | std::ios::binary);
+            pindex->open(strBaseLocation + KEYCHAIN_FILE_PREFIX + "index", std::ios::in | std::ios::out | std::ios::binary);
 
         /* Flush the index files. */
         pindex->flush();
@@ -594,7 +637,7 @@ namespace LLD
             {
                 /* Set the new stream pointer. */
                 pstream = new std::fstream(
-                  debug::safe_printstr(strBaseLocation, "_hashmap.", std::setfill('0'), std::setw(5), i),
+                  NumberedFile(strBaseLocation, KEYCHAIN_FILE_PREFIX, i),
                   std::ios::in | std::ios::out | std::ios::binary);
 
                 /* If file not found add to LRU cache. */
@@ -668,7 +711,7 @@ namespace LLD
             {
                 /* Set the new stream pointer. */
                 pstream = new std::fstream(
-                  debug::safe_printstr(strBaseLocation, "_hashmap.", std::setfill('0'), std::setw(5), i),
+                  NumberedFile(strBaseLocation, KEYCHAIN_FILE_PREFIX, i),
                   std::ios::in | std::ios::out | std::ios::binary);
 
                 /* If file not found add to LRU cache. */

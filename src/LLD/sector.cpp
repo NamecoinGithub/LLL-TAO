@@ -107,7 +107,9 @@ namespace LLD
     template<class KeychainType, class CacheType>
     void SectorDatabase<KeychainType, CacheType>::Initialize()
     {
-        fDatachainUncertain = false;
+        fDatachainUsable = false;
+        nCurrentFile = 0;
+        nCurrentFileSize = 0;
 
         /* Create directories if they don't exist yet. */
         if(nFlags & FLAGS::CREATE && !filesystem::exists(strBaseLocation) && filesystem::create_directories(strBaseLocation))
@@ -117,37 +119,36 @@ namespace LLD
         while(true)
         {
             /* Get our current file's path. */
-            const std::string& strPath =
-                debug::safe_printstr(strBaseLocation, "_block.", std::setfill('0'), std::setw(5), nCurrentFile);
+            const std::string strPath = NumberedFile(strBaseLocation, SECTOR_FILE_PREFIX, nCurrentFile);
 
             /* Build a stream object now. */
             const int64_t nSize = filesystem::size(strPath);
             if(nSize == -1)
             {
-                const bool fMissingFirst = nCurrentFile == 0;
-                /* Assign the Current Size and File. */
-                if(nCurrentFile > 0)
-                    --nCurrentFile;
-
-                if(nCurrentFile == 0 && nCurrentFileSize == 0)
+                /* An unreadable sector or a gap before a later sector is not end-of-data. */
+                fDatachainUsable = NoNumberedFilesFrom(strBaseLocation, SECTOR_FILE_PREFIX, nCurrentFile);
+                if(!fDatachainUsable)
+                    debug::error(FUNCTION, "missing or unreadable sector ", strPath);
+                else if(nCurrentFile == 0)
                 {
-                    /* A gap in sector numbering must not hide surviving files. */
-                    if(!filesystem::directory_is_empty(strBaseLocation, "_block.", fMissingFirst ? "" : "_block.00000"))
+                    if(pSectorKeys->MayHaveRecords())
                     {
-                        fDatachainUncertain = true;
-                        debug::error(FUNCTION, "cannot verify datachain is empty at ", strBaseLocation);
+                        fDatachainUsable = false;
+                        debug::error(FUNCTION, "missing first sector with existing or unreadable keychain ", strPath);
                     }
-                    else if(fMissingFirst)
+                    else
                     {
                         std::ofstream stream(strPath, std::ios::binary | std::ios::out | std::ios::trunc);
                         stream.close();
                         if(!stream)
                         {
-                            fDatachainUncertain = true;
+                            fDatachainUsable = false;
                             debug::error(FUNCTION, "could not create first sector ", strPath);
                         }
                     }
                 }
+                else
+                    --nCurrentFile;
 
                 break;
             }
@@ -169,7 +170,7 @@ namespace LLD
     {
         {
             SHARED_LOCK(SECTOR_MUTEX);
-            if(fDatachainUncertain || nCurrentFile != 0 || nCurrentFileSize != 0)
+            if(!fDatachainUsable || nCurrentFile != 0 || nCurrentFileSize != 0)
                 return true;
         }
 
@@ -199,7 +200,7 @@ namespace LLD
                  * proceed concurrently under the shared_lock without racing on
                  * the shared fileCache's fstream seek/read state. */
                 std::ifstream stream(
-                    debug::safe_printstr(strBaseLocation, "_block.", std::setfill('0'), std::setw(5), cKey.nSectorFile),
+                    NumberedFile(strBaseLocation, SECTOR_FILE_PREFIX, cKey.nSectorFile),
                     std::ios::in | std::ios::binary);
 
                 if(!stream.is_open())
@@ -252,7 +253,7 @@ namespace LLD
              * proceed concurrently under the shared_lock without racing on
              * the shared fileCache's fstream seek/read state. */
             std::ifstream stream(
-                debug::safe_printstr(strBaseLocation, "_block.", std::setfill('0'), std::setw(5), cKey.nSectorFile),
+                NumberedFile(strBaseLocation, SECTOR_FILE_PREFIX, cKey.nSectorFile),
                 std::ios::in | std::ios::binary);
 
             if(!stream.is_open())
@@ -308,7 +309,7 @@ namespace LLD
             if(!fileCache->Get(key.nSectorFile, pstream))
             {
                 /* Set the new stream pointer. */
-                pstream = new std::fstream(debug::safe_printstr(strBaseLocation, "_block.", std::setfill('0'), std::setw(5), key.nSectorFile), std::ios::in | std::ios::out | std::ios::binary);
+                pstream = new std::fstream(NumberedFile(strBaseLocation, SECTOR_FILE_PREFIX, key.nSectorFile), std::ios::in | std::ios::out | std::ios::binary);
                 if(!pstream->is_open())
                 {
                     delete pstream;
@@ -321,7 +322,7 @@ namespace LLD
 
             /* Check stream file is still open. */
             if(!pstream->is_open())
-                pstream->open(debug::safe_printstr(strBaseLocation, "_block.", std::setfill('0'), std::setw(5), key.nSectorFile), std::ios::in | std::ios::out | std::ios::binary);
+                pstream->open(NumberedFile(strBaseLocation, SECTOR_FILE_PREFIX, key.nSectorFile), std::ios::in | std::ios::out | std::ios::binary);
 
             /* If it is a New Sector, Assign a Binary Position. */
             pstream->seekp(key.nSectorStart, std::ios::beg);
@@ -372,7 +373,7 @@ namespace LLD
 
                     std::ofstream stream
                     (
-                        debug::safe_printstr(strBaseLocation, "_block.", std::setfill('0'), std::setw(5), nCurrentFile),
+                        NumberedFile(strBaseLocation, SECTOR_FILE_PREFIX, nCurrentFile),
                         std::ios::out | std::ios::binary | std::ios::trunc
                     );
                     stream.close();
@@ -383,7 +384,7 @@ namespace LLD
                 if(!fileCache->Get(nCurrentFile, pstream))
                 {
                     /* Set the new stream pointer. */
-                    pstream = new std::fstream(debug::safe_printstr(strBaseLocation, "_block.", std::setfill('0'), std::setw(5), nCurrentFile), std::ios::in | std::ios::out | std::ios::binary);
+                    pstream = new std::fstream(NumberedFile(strBaseLocation, SECTOR_FILE_PREFIX, nCurrentFile), std::ios::in | std::ios::out | std::ios::binary);
                     if(!pstream->is_open())
                     {
                         delete pstream;
@@ -396,7 +397,7 @@ namespace LLD
 
                 /* Check stream file is still open. */
                 if(!pstream->is_open())
-                    pstream->open(debug::safe_printstr(strBaseLocation, "_block.", std::setfill('0'), std::setw(5), nCurrentFile), std::ios::in | std::ios::out | std::ios::binary);
+                    pstream->open(NumberedFile(strBaseLocation, SECTOR_FILE_PREFIX, nCurrentFile), std::ios::in | std::ios::out | std::ios::binary);
 
                 /* If it is a New Sector, Assign a Binary Position. */
                 pstream->seekp(nCurrentFileSize, std::ios::beg);
@@ -499,7 +500,7 @@ namespace LLD
             if(!fileCache->Get(key.nSectorFile, pstream))
             {
                 /* Set the new stream pointer. */
-                pstream = new std::fstream(debug::safe_printstr(strBaseLocation, "_block.", std::setfill('0'), std::setw(5), key.nSectorFile), std::ios::in | std::ios::out | std::ios::binary);
+                pstream = new std::fstream(NumberedFile(strBaseLocation, SECTOR_FILE_PREFIX, key.nSectorFile), std::ios::in | std::ios::out | std::ios::binary);
                 if(!pstream->is_open())
                 {
                     delete pstream;
@@ -512,7 +513,7 @@ namespace LLD
 
             /* Check stream file is still open. */
             if(!pstream->is_open())
-                pstream->open(debug::safe_printstr(strBaseLocation, "_block.", std::setfill('0'), std::setw(5), key.nSectorFile), std::ios::in | std::ios::out | std::ios::binary);
+                pstream->open(NumberedFile(strBaseLocation, SECTOR_FILE_PREFIX, key.nSectorFile), std::ios::in | std::ios::out | std::ios::binary);
 
             /* Seek to write at specific location. */
             pstream->seekp(key.nSectorStart + GetSizeOfCompactSize(key.nSectorSize), std::ios::beg);
@@ -588,7 +589,7 @@ namespace LLD
                 nCurrentFileSize = 0;
 
                 /* Create a new file for next writes. */
-                std::fstream stream(debug::safe_printstr(strBaseLocation, "_block.", std::setfill('0'), std::setw(5), nCurrentFile), std::ios::out | std::ios::binary | std::ios::trunc);
+                std::fstream stream(NumberedFile(strBaseLocation, SECTOR_FILE_PREFIX, nCurrentFile), std::ios::out | std::ios::binary | std::ios::trunc);
                 stream.close();
             }
 

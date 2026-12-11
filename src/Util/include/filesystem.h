@@ -15,7 +15,9 @@ ________________________________________________________________________________
 #ifndef NEXUS_UTIL_INCLUDE_FILESYSTEM_H
 #define NEXUS_UTIL_INCLUDE_FILESYSTEM_H
 
+#include <functional>
 #include <string>
+#include <string_view>
 
 #ifndef MAX_PATH
 #ifdef WIN32
@@ -126,8 +128,8 @@ namespace filesystem
     bool is_directory(const std::string& strPath);
 
     /** True if the directory can be read and has no matching entries. **/
-    bool directory_is_empty(const std::string& strPath, const std::string& strPrefix = "",
-                            const std::string& strIgnore = "");
+    bool directory_has_no_entries(const std::string& strPath,
+                                  const std::function<bool(std::string_view)>& matches);
 
 
     /** create_directories

@@ -36,7 +36,7 @@ namespace LLD
 
 
     /*  Initialize the global LLD instances. */
-    void Initialize()
+    bool Initialize()
     {
         debug::log(0, FUNCTION, "Initializing LLD");
 
@@ -104,9 +104,30 @@ namespace LLD
                             1000000);
         }
 
-        /* Handle database recovery mode. */
-        TxnRecovery();
+        using Database = SectorDatabase<BinaryHashMap, BinaryLRU>;
+        const Database* databases[] = {Contract, Register, Ledger, Legacy, Trust, Local, Logical, Sessions, Client};
+        for(const auto* database : databases)
+        {
+            if(database && !database->IsUsable())
+                return debug::error(FUNCTION, "database initialization failed; journals were not replayed");
+        }
 
+        TxnRecovery();
+        return true;
+    }
+
+
+    bool HasConsensusRecords()
+    {
+        using Database = SectorDatabase<BinaryHashMap, BinaryLRU>;
+        const Database* consensus[] = {Contract, Register, Ledger, Trust, Legacy};
+        for(const auto* database : consensus)
+        {
+            if(database && database->HasStoredRecords())
+                return true;
+        }
+
+        return false;
     }
 
 

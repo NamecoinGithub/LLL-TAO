@@ -63,10 +63,14 @@ namespace LLD
 
     /** Initialize
      *
-     *  Initialize the global LLD instances.
+     *  Initialize the global LLD instances and recover journals only if they opened successfully.
      *
      **/
-    void Initialize();
+    bool Initialize();
+
+
+    /** Whether any full-node consensus database contains records or cannot prove it is empty. **/
+    bool HasConsensusRecords();
 
 
     /** Indexing

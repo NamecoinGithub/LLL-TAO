@@ -43,6 +43,12 @@ From inside, run this command to start two nexus daemons and the prime solo mine
 
 # Local Nexus smoke testing info.
 
+## Ledger startup with damaged database files
+
+Run `python3 tests/smoke/ledger_startup.py ./nexus` against a production build.
+The test uses a disposable data directory and verifies that startup preserves
+recovery journals and refuses to recreate genesis after partial database loss.
+
 ## Legacy LLP TLS protocol floor
 
 On Linux with Python 3.9+ linked against an OpenSSL with TLS 1.0 through 1.3

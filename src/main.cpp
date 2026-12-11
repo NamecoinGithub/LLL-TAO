@@ -304,11 +304,7 @@ int main(int argc, char** argv)
         /* Initialize minimal subsystems for forensic analysis */
         debug::log(0, FUNCTION, "Starting forensic fork analysis...");
         
-        /* Initialize LLD to access blockchain data */
-        LLD::Initialize();
-        
-        /* Initialize ChainState to access block data */
-        const bool fChainInitialized = TAO::Ledger::ChainState::Initialize();
+        const bool fChainInitialized = LLD::Initialize() && TAO::Ledger::ChainState::Initialize();
         if(fChainInitialized)
             LLP::ChannelStateManager::AnalyzeChannelHeightDiscrepancy();
         
@@ -326,11 +322,7 @@ int main(int argc, char** argv)
         /* Initialize minimal subsystems for stats */
         debug::log(0, FUNCTION, "Retrieving channel height statistics...");
         
-        /* Initialize LLD to access blockchain data */
-        LLD::Initialize();
-        
-        /* Initialize ChainState to access block data */
-        const bool fChainInitialized = TAO::Ledger::ChainState::Initialize();
+        const bool fChainInitialized = LLD::Initialize() && TAO::Ledger::ChainState::Initialize();
         if(fChainInitialized)
             debug::log(0, "\n", LLP::ChannelStateManager::GetChannelHeightStatistics());
         
@@ -371,20 +363,18 @@ int main(int argc, char** argv)
     bool fStartupFailed = false;
     if(!fFailed)
     {
-        /* Initialize LLD. */
-        LLD::Initialize();
+        if(LLD::Initialize())
+        {
+            TAO::Ledger::Dispatch::Initialize();
+            fDispatchInitialized = true;
+            fStartupFailed = !TAO::Ledger::ChainState::Initialize();
+        }
+        else
+            fStartupFailed = true;
 
-
-        /* Initialize dispatch relays. */
-        TAO::Ledger::Dispatch::Initialize();
-        fDispatchInitialized = true;
-
-
-        /* Initialize ChainState. */
-        if(!TAO::Ledger::ChainState::Initialize())
+        if(fStartupFailed)
         {
             config::fShutdown.store(true);
-            fStartupFailed = true;
             fFailed = true;
         }
     }

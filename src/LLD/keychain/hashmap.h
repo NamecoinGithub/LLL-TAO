@@ -150,6 +150,8 @@ namespace LLD
         /** Whether buckets have held records or the index could not be loaded. **/
         bool MayHaveRecords() const;
 
+        bool IsUsable() const { return indexState != IndexState::Unusable; }
+
 
         /** Get
          *
