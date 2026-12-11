@@ -31,9 +31,9 @@ namespace LLP
     /** Default TTL (seconds) for a LIST SPECIFIER::TRANSACTIONS response window.
      *
      *  Branch-recovery LIST responses can span a sequence of blocks
-     *  (transactions + block, transactions + block, …, LASTINDEX).  120 s
+     *  (transactions + block, transactions + block, ..., COMPLETED). 120 s
      *  gives a generous budget for multi-block batches while still bounding
-     *  the open-window time against a peer that never sends LASTINDEX. **/
+     *  the open-window time against a peer that never sends COMPLETED. **/
     inline constexpr uint64_t TX_RESPONSE_WINDOW_LIST_TTL_SECONDS = 120;
 
     /** Maximum raw TYPES::TRANSACTION messages allowed through a single
@@ -64,7 +64,6 @@ namespace LLP
     enum class TxResponseCloseReason : uint8_t
     {
         MATCHING_BLOCK = 0, ///< GET: the requested block was received.
-        LASTINDEX      = 1, ///< LIST: LASTINDEX notification received.
         EXPIRED        = 2, ///< TTL elapsed before the response completed.
         BUDGET         = 3, ///< Per-window tx-count budget exhausted.
         DISCONNECT     = 4, ///< Peer connection was closed.
@@ -81,17 +80,15 @@ namespace LLP
      *  Design invariants:
      *  - Opened when this node sends ACTION::GET or ACTION::LIST with
      *    SPECIFIER::TRANSACTIONS on a given peer connection.
-     *  - Closed when the corresponding block (GET) or LASTINDEX (LIST)
-     *    arrives, when the TTL expires, when the tx-count budget is exhausted,
-     *    or when the connection is torn down.
-     *  - Only one window is tracked per peer connection.  A second open() call
-     *    replaces any existing window (safe: the new request supersedes the old).
+     *  - Each outstanding GET or LIST has its own window, ending on its
+     *    COMPLETED nonce, matching block (GET), expiry, or disconnect.
+     *  - An exhausted window authorizes no more transactions. The connection
+     *    can retain it for response ordering until the request completes.
      *  - Designed as a plain value type with no blockchain-type dependencies
      *    so it can be exercised by unit tests without live sockets or globals.
      *
      *  Thread safety: external callers must hold a mutex whenever this struct
-     *  is accessed from more than one thread (see TritiumNode::m_txRespWindow
-     *  and TritiumNode::m_txRespWindowMutex). **/
+     *  is accessed from more than one thread (see TritiumNode::m_txRespWindowMutex). **/
     struct TxResponseWindow
     {
         TxResponseKind eKind    = TxResponseKind::NONE;

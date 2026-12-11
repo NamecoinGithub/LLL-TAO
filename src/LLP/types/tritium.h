@@ -34,6 +34,7 @@ ________________________________________________________________________________
 
 #include <atomic>
 #include <chrono>
+#include <deque>
 #include <map>
 #include <mutex>
 #include <thread>
@@ -526,14 +527,15 @@ namespace LLP
         std::map<uint512_t, Legacy::Transaction> mapLegacy;
 
 
-        /** Bounded per-peer response window that permits raw TYPES::TRANSACTION
-         *  messages when they are expected as part of a locally-initiated
-         *  SPECIFIER::TRANSACTIONS block response from this peer.
-         *
-         *  Protected by m_txRespWindowMutex because QueueBlockResponseRequest() may be
-         *  called from another peer connection's DataThread (e.g. when the active
-         *  sync peer fires off a GET to a randomly-selected helper peer). **/
-        TxResponseWindow m_txRespWindow;
+        struct BlockTxResponse
+        {
+            TxResponseWindow window;
+            uint64_t nCompletionNonce = 0;
+        };
+
+        /** Outstanding block recovery responses in wire request order. **/
+        std::deque<BlockTxResponse> m_blockTxResponses;
+        uint64_t m_nBlockRequestId = 0;
 
         struct PendingTxRequest
         {
@@ -546,6 +548,10 @@ namespace LLP
 
         bool QueueBlockResponseRequest(const MessagePacket& request, TxResponseKind kind,
                                        const uint1024_t& hashTarget, const uint1024_t& hashStop = 0);
+        TxResponseWindow* OldestBlockResponse(uint64_t nNow);
+        void CompleteBlockResponseWindow(uint64_t nNonce);
+        void CompleteBlockResponse(const uint1024_t& hashBlock,
+                                   const TAO::Ledger::Transaction* producer = nullptr, uint8_t nStatus = 0);
 
         /** Protects block response windows and standalone requests across DataThreads. **/
         std::mutex m_txRespWindowMutex;
@@ -858,9 +864,6 @@ namespace LLP
 
         /** Queue a recovery LIST and track inline transaction responses in full-node mode. **/
         bool RequestBlockBranch(const uint1024_t& hashLocator, const uint1024_t& hashStop);
-
-        /** Close a GET window only when its requested block was received. **/
-        void CloseTxResponseWindowForBlock(const uint1024_t& hashBlock);
 
         enum class TxRequestResult { DEFERRED, PENDING, QUEUED };
 

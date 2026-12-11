@@ -57,6 +57,10 @@ namespace LLP
 
     protected:
 
+        bool WritePacketPair(const PacketType& first, const PacketType& second);
+        bool WritePacketBytes(const std::vector<uint8_t>& vBytes, bool fPriority,
+                              const std::function<bool()>& fnMaySend, uint32_t nPackets);
+
         std::vector<uint8_t> vFrameHeader;
         std::vector<uint8_t> vFrameLength;
 

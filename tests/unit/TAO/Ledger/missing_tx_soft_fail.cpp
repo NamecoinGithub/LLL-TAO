@@ -86,6 +86,20 @@ ________________________________________________________________________________
 
 namespace
 {
+    void RequireRecoveryList(const std::vector<uint8_t>& sent, const std::vector<uint8_t>& list)
+    {
+        using Node = LLP::TritiumNode;
+        DataStream trigger(SER_NETWORK, LLP::MIN_PROTO_VERSION);
+        trigger << uint64_t(0);
+        const auto expected = Node::NewMessage(Node::TYPES::TRIGGER, trigger).GetBytes();
+        const auto headerSize = expected.size() - sizeof(uint64_t);
+        REQUIRE(sent.size() == expected.size() + list.size());
+        REQUIRE(std::equal(expected.begin(), expected.begin() + headerSize, sent.begin()));
+        REQUIRE(std::any_of(sent.begin() + headerSize, sent.begin() + expected.size(),
+            [](uint8_t byte) { return byte != 0; }));
+        REQUIRE(std::equal(list.begin(), list.end(), sent.begin() + expected.size()));
+    }
+
     /*  Lightweight guard that creates a temporary LedgerDB when the global
      *  test suite hasn't initialised one (e.g. when running only [process]
      *  tagged tests in isolation).  On destruction it deletes only what it
@@ -3879,7 +3893,7 @@ TEST_CASE("AttemptPeerBestChainRecovery requests branch sync when tip far ahead"
         }
     }
 
-    REQUIRE(vSent == vExpected);
+    RequireRecoveryList(vSent, vExpected);
 
     /* Immediate second call must be throttled: no new LIST, out-param false. */
     bool fBranchSyncQueued2 = true; /* helper must clear this */
@@ -4001,8 +4015,7 @@ TEST_CASE("Missing-tx escalation queues only one LIST when recovery already did"
     }
 
     /* Combined path must emit exactly one LIST — not recovery+fallback. */
-    REQUIRE(vSent.size() == vExpected.size());
-    REQUIRE(vSent == vExpected);
+    RequireRecoveryList(vSent, vExpected);
 
     /* Fallback-only path (unknown peer best) still queues one LIST to hashBlock. */
     TAO::Ledger::mapLastOrphanRequest.clear();
@@ -4040,7 +4053,7 @@ TEST_CASE("Missing-tx escalation queues only one LIST when recovery already did"
             vFallbackSent.insert(vFallbackSent.end(), buf.begin(), buf.begin() + n);
         }
     }
-    REQUIRE(vFallbackSent == vFallbackExpected);
+    RequireRecoveryList(vFallbackSent, vFallbackExpected);
 
     node.fd = -1;
     close(fds[0]);
@@ -4123,7 +4136,7 @@ TEST_CASE("Missing-tx escalation second call emits no LIST while throttled",
             vSent1.insert(vSent1.end(), buf.begin(), buf.begin() + n);
         }
     }
-    REQUIRE(vSent1 == vExpected);
+    RequireRecoveryList(vSent1, vExpected);
 
     /* Immediate second combined call: recovery is throttled; fallback must not
      * emit another LIST (the bug sent fallback whenever queued==false). */
@@ -4238,8 +4251,7 @@ TEST_CASE("BESTCHAIN recovery queues only one LIST for unknown tip",
     }
 
     /* Coordinator LIST only — no fallback double-LIST on the same call. */
-    REQUIRE(vSent.size() == vExpected.size());
-    REQUIRE(vSent == vExpected);
+    RequireRecoveryList(vSent, vExpected);
 
     node.fd = -1;
     close(fds[0]);
@@ -4317,7 +4329,7 @@ TEST_CASE("BESTCHAIN recovery second notify emits no LIST while throttled",
             vSent1.insert(vSent1.end(), buf.begin(), buf.begin() + n);
         }
     }
-    REQUIRE(vSent1 == vExpected);
+    RequireRecoveryList(vSent1, vExpected);
 
     bool fQueued2 = true; /* helper must clear when nothing is sent */
     REQUIRE_FALSE(TAO::Ledger::RequestBestChainBranchRecovery(
@@ -4701,7 +4713,7 @@ TEST_CASE("BESTCHAIN recovery skips near-tip unknown race",
             vGapSent.insert(vGapSent.end(), buf.begin(), buf.begin() + n);
         }
     }
-    REQUIRE(vGapSent == vExpected);
+    RequireRecoveryList(vGapSent, vExpected);
 
     /* Near-tip tip already in the orphan pool must NOT take the inventory
      * shortcut: a duplicate BLOCK GET returns ORPHAN immediately from Process()
@@ -4765,7 +4777,7 @@ TEST_CASE("BESTCHAIN recovery skips near-tip unknown race",
             vOrphanSent.insert(vOrphanSent.end(), buf.begin(), buf.begin() + n);
         }
     }
-    REQUIRE(vOrphanSent == vExpectedOrphan);
+    RequireRecoveryList(vOrphanSent, vExpectedOrphan);
 
     node.fd = -1;
     close(fds[0]);
@@ -5565,6 +5577,17 @@ TEST_CASE("Standalone predecessor GETs work before transaction subscription",
         REQUIRE(to.INCOMING.MESSAGE == message);
     };
 
+    const auto serveRequest = [&](uint16_t message, bool fRecovery)
+    {
+        if(fRecovery)
+        {
+            readPacket(requester, responder, Node::TYPES::TRIGGER);
+            REQUIRE(responder.ProcessPacket());
+        }
+        readPacket(requester, responder, message);
+        REQUIRE(responder.ProcessPacket());
+    };
+
     SECTION("Only the requesting connection can consume the reply, once")
     {
         REQUIRE(requester.RequestTritiumTransaction(hash) == Node::TxRequestResult::QUEUED);
@@ -5649,16 +5672,16 @@ TEST_CASE("Standalone predecessor GETs work before transaction subscription",
         if(!blockFirst)
             REQUIRE(requester.RequestBlockWithTransactions(hashBlock));
 
-        readPacket(requester, responder, Node::ACTION::GET);
-        REQUIRE(responder.ProcessPacket());
-        readPacket(requester, responder, Node::ACTION::GET);
-        REQUIRE(responder.ProcessPacket());
+        serveRequest(Node::ACTION::GET, blockFirst);
+        serveRequest(Node::ACTION::GET, !blockFirst);
 
         readPacket(responder, requester, Node::TYPES::TRANSACTION);
         REQUIRE(requester.ProcessPacket());
         if(blockFirst)
         {
             readPacket(responder, requester, Node::TYPES::BLOCK);
+            REQUIRE(requester.ProcessPacket());
+            readPacket(responder, requester, Node::RESPONSE::COMPLETED);
             REQUIRE(requester.ProcessPacket());
         }
         readPacket(responder, requester, Node::TYPES::TRANSACTION);
@@ -5668,9 +5691,141 @@ TEST_CASE("Standalone predecessor GETs work before transaction subscription",
         {
             readPacket(responder, requester, Node::TYPES::BLOCK);
             REQUIRE(requester.ProcessPacket());
+            readPacket(responder, requester, Node::RESPONSE::COMPLETED);
+            REQUIRE(requester.ProcessPacket());
         }
         requester.INCOMING = txReply;
         REQUIRE_FALSE(requester.ProcessPacket());
+    }
+
+    SECTION("An empty block recovery response without LASTINDEX releases standalone capacity")
+    {
+        const bool fList = GENERATE(true, false);
+        if(fList)
+        {
+            const auto tip = TAO::Ledger::ChainState::hashBestChain.load();
+            REQUIRE(requester.RequestBlockBranch(tip, tip));
+        }
+        else
+            REQUIRE(requester.RequestBlockWithTransactions(uint1024_t(0x73208)));
+        REQUIRE(requester.RequestTritiumTransaction(hash) == Node::TxRequestResult::QUEUED);
+        for(uint32_t n = 1; n < 64; ++n)
+            REQUIRE(requester.RequestTritiumTransaction(uint512_t(n)) == Node::TxRequestResult::QUEUED);
+        REQUIRE(requester.RequestTritiumTransaction(uint512_t(64)) == Node::TxRequestResult::DEFERRED);
+
+        serveRequest(fList ? Node::ACTION::LIST : Node::ACTION::GET, true);
+        serveRequest(Node::ACTION::GET, false);
+
+        readPacket(responder, requester, Node::RESPONSE::COMPLETED);
+        REQUIRE(requester.ProcessPacket());
+        readPacket(responder, requester, Node::TYPES::TRANSACTION);
+        REQUIRE(requester.ProcessPacket());
+        REQUIRE(requester.RequestTritiumTransaction(uint512_t(64)) == Node::TxRequestResult::QUEUED);
+        REQUIRE_FALSE(requester.ProcessPacket());
+    }
+
+    SECTION("Two recovery LISTs bracket a standalone GET without stealing each other's replies")
+    {
+        requester.Subscribe(Node::SUBSCRIPTION::LASTINDEX);
+        readPacket(requester, responder, Node::ACTION::SUBSCRIBE);
+        REQUIRE(responder.ProcessPacket());
+
+        const auto tip = TAO::Ledger::ChainState::hashBestChain.load();
+        REQUIRE(requester.RequestBlockBranch(tip, tip));
+        REQUIRE(requester.RequestTritiumTransaction(hash) == Node::TxRequestResult::QUEUED);
+        REQUIRE(requester.RequestBlockBranch(tip, tip));
+
+        const auto sendInline = [&]
+        {
+            REQUIRE(responder.PushMessage(Node::TYPES::TRANSACTION, uint8_t(Node::SPECIFIER::TRITIUM), predecessor));
+            readPacket(responder, requester, Node::TYPES::TRANSACTION);
+            REQUIRE(requester.ProcessPacket());
+        };
+        const auto startList = [&]
+        {
+            readPacket(requester, responder, Node::TYPES::TRIGGER);
+            REQUIRE(responder.ProcessPacket());
+        };
+        const auto endList = [&]
+        {
+            readPacket(requester, responder, Node::ACTION::LIST);
+            REQUIRE(responder.ProcessPacket());
+            readPacket(responder, requester, Node::ACTION::NOTIFY);
+            REQUIRE(requester.ProcessPacket());
+            readPacket(responder, requester, Node::RESPONSE::COMPLETED);
+            REQUIRE(requester.ProcessPacket());
+        };
+
+        startList();
+        sendInline();
+        REQUIRE(requester.RequestTritiumTransaction(hash) == Node::TxRequestResult::PENDING);
+        endList();
+        readPacket(requester, responder, Node::ACTION::GET);
+        REQUIRE(responder.ProcessPacket());
+        readPacket(responder, requester, Node::TYPES::TRANSACTION);
+        REQUIRE(requester.ProcessPacket());
+
+        startList();
+        sendInline();
+        endList();
+        REQUIRE(responder.PushMessage(Node::TYPES::TRANSACTION, uint8_t(Node::SPECIFIER::TRITIUM), predecessor));
+        readPacket(responder, requester, Node::TYPES::TRANSACTION);
+        REQUIRE_FALSE(requester.ProcessPacket());
+    }
+
+    SECTION("A producer reply frees a slot without mistaking an earlier block GET for the reply")
+    {
+        auto producer = predecessor;
+        producer[0] << uint8_t(TAO::Operation::OP::COINBASE) << producer.hashGenesis << uint64_t(1000) << uint64_t(0);
+        REQUIRE(producer.Sign(LLC::GetRand512()));
+        const auto hashProducer = producer.GetHash();
+
+        TAO::Ledger::TritiumBlock block;
+        block.nVersion = 7;
+        block.nChannel = 2;
+        block.nHeight = 201;
+        block.nNonce = 0x73207;
+        block.producer = producer;
+        const auto hashBlock = block.GetHash();
+        struct ProducerCleanup
+        {
+            uint512_t producer;
+            uint1024_t block;
+            ~ProducerCleanup()
+            {
+                LLD::Ledger->EraseIndex(producer);
+                LLD::Ledger->EraseBlock(block);
+                LLD::Ledger->EraseTx(producer);
+            }
+        } producerCleanup{hashProducer, hashBlock};
+        REQUIRE(LLD::Ledger->WriteTx(hashProducer, producer));
+        REQUIRE(LLD::Ledger->WriteBlock(hashBlock, TAO::Ledger::BlockState(block)));
+        REQUIRE(LLD::Ledger->IndexBlock(hashProducer, hashBlock));
+
+        const bool blockFirst = GENERATE(true, false);
+        if(blockFirst)
+            REQUIRE(requester.RequestBlockWithTransactions(hashBlock));
+        REQUIRE(requester.RequestTritiumTransaction(hashProducer) == Node::TxRequestResult::QUEUED);
+        for(uint32_t n = 1; n < 64; ++n)
+            REQUIRE(requester.RequestTritiumTransaction(uint512_t(n)) == Node::TxRequestResult::QUEUED);
+        REQUIRE(requester.RequestTritiumTransaction(uint512_t(64)) == Node::TxRequestResult::DEFERRED);
+
+        const auto receiveBlock = [&](bool fRecovery)
+        {
+            serveRequest(Node::ACTION::GET, fRecovery);
+            readPacket(responder, requester, Node::TYPES::BLOCK);
+            REQUIRE(requester.ProcessPacket());
+        };
+        if(blockFirst)
+        {
+            receiveBlock(true);
+            REQUIRE(requester.RequestTritiumTransaction(hashProducer) == Node::TxRequestResult::PENDING);
+            REQUIRE(requester.RequestTritiumTransaction(uint512_t(64)) == Node::TxRequestResult::DEFERRED);
+            readPacket(responder, requester, Node::RESPONSE::COMPLETED);
+            REQUIRE(requester.ProcessPacket());
+        }
+        receiveBlock(false);
+        REQUIRE(requester.RequestTritiumTransaction(uint512_t(64)) == Node::TxRequestResult::QUEUED);
     }
 
     SECTION("Unknown ancestors retain their retry budget when no new GET is sent")
