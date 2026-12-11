@@ -1,27 +1,32 @@
-### Installing Dependencies ###
+# Build Nexus on macOS
 
-##### Install Xcode Tools and Brew #####
+Install the Xcode command line tools with `xcode-select --install` and install
+[Homebrew](https://brew.sh/). Build the `NODE5` CLI from a native Terminal
+session using the same dependency choices as the
+[release workflow](../../.github/workflows/release-windows-node.yml):
 
-Open Finder, go to Utilities, and open Terminal.
+```bash
+brew install openssl@3 berkeley-db@5
+git clone --branch NODE5 https://github.com/NamecoinGithub/LLL-TAO.git
+cd LLL-TAO
 
-To install the xcode command line tools, run:
+db="$(brew --prefix berkeley-db@5)"
+ssl="$(brew --prefix openssl@3)"
+db_lib="$(find "$db/lib" -name 'libdb_cxx*.dylib' | sort | head -n 1)"
+test -n "$db_lib" || { echo "Berkeley DB C++ library not found" >&2; exit 1; }
 
-*	xcode-select --install
+args=()
+if [ "$(uname -m)" = arm64 ]; then
+    args+=(ARM64=1 ARM64_FLAGS=-march=armv8-a)
+fi
 
-Click Install, then Agree. When its done, run:
+make -f makefile.cli -j2 "${args[@]}" nexus \
+    BDB_INCLUDE_PATH="$db/include" BDB_LIB_PATH="$db/lib" BDB_LIBRARY="$db_lib" \
+    OPENSSL_INCLUDE_PATH="$ssl/include" OPENSSL_LIB_PATH="$ssl/lib" \
+    MACOS_MIN_VERSION=12.0
+```
 
-*	ruby -e "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/master/install)"
-
-Press ENTER to continue when prompted, then type your password to install. When it finishes, run:
-
-*	brew install berkeley-db git miniupnpc openssl
-*	echo 'export PATH="/usr/local/opt/qt/bin:$PATH"' >> ~/.bash_profile
-*	source ~/.bash_profile
-
-### To build the command line version (CLI) #####
-
-Make sure you are in your home directory, or the directory you would like the source code to be.
-
-*	git clone --depth 1 https://github.com/Nexusoft/Nexus.git
-*	cd Nexus
-*	make -f makefile.cli
+Run the resulting `./nexus` from the checkout. On macOS, the default config is
+`~/Library/Application Support/Nexus/nexus.conf`. See the
+[configuration reference](../reference/nexus.conf.md) before enabling API,
+RPC or mining services. Mining Noise is not available on macOS.

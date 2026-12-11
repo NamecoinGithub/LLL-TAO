@@ -294,9 +294,9 @@ Operators can run through the following checklist after upgrading to PR #375 or 
 
 ## Section 5 — Cross-References
 
-- [Stateless Mining Protocol](stateless-protocol.md)
-- [Push Refresh Loop](push-refresh-loop.md)
-- [Failover State Machine](../../diagrams/failover/failover-state-machine.md)
-- [Degraded Mode Recovery Flow Diagrams](../../diagrams/mining/degraded-mode-recovery-flow.md)
+- [Stateless Mining Protocol](../current/mining/stateless-protocol.md)
+- [Push Refresh Loop](../current/mining/push-refresh-loop.md)
+- [Failover State Machine](../diagrams/failover/failover-state-machine.md)
+- [Degraded Mode Recovery Flow Diagrams](../diagrams/mining/degraded-mode-recovery-flow.md)
 - `src/LLP/include/session_status.h`
 - `src/LLP/session_recovery.h`

@@ -53,52 +53,19 @@ The stateless mining protocol implements a **push notification model** where the
 
 ### Startup Sequence
 
-The mining server is initialized during node startup if the `mining=1` configuration parameter is set.
-
-```cpp
-// src/LLP/global.cpp
-if(config::GetBoolArg("-mining", false) && !config::fClient.load())
-{
-    // Initialize mining server configuration
-    LLP::MiningServerConfig CONFIG;
-    CONFIG.ENABLE_DDOS     = config::GetBoolArg("-miningddos", false);
-    CONFIG.ENABLE_SSL      = config::GetBoolArg("-miningssl", false);
-    CONFIG.REQUIRE_SSL     = config::GetBoolArg("-miningsslrequired", false);
-    CONFIG.MAX_THREADS     = config::GetArg("-miningthreads", 4);
-    CONFIG.DDOS_CSCORE     = config::GetArg("-miningcscore", 1);
-    CONFIG.DDOS_RSCORE     = config::GetArg("-miningrscore", 50);
-    CONFIG.DDOS_TIMESPAN   = config::GetArg("-miningtimespan", 60);
-    CONFIG.SOCKET_TIMEOUT  = config::GetArg("-miningtimeout", 30);
-    
-    // Start mining LLP server
-    uint16_t nPort = LLP::GetMiningPort(); // 9323 mainnet and testnet
-    MINING_SERVER = new LLP::Server<LLP::StatelessMinerConnection>(
-        nPort, 
-        CONFIG.MAX_THREADS,
-        CONFIG.SOCKET_TIMEOUT,
-        false  // Not using SSL by default
-    );
-    
-    if(!MINING_SERVER->Start())
-    {
-        debug::error("Failed to start mining LLP server on port ", nPort);
-        return false;
-    }
-    
-    debug::log(0, "Mining LLP Server started on port ", nPort);
-    debug::log(0, "Authentication: MINER-DRIVEN (Falcon keys from miners)");
-    debug::log(0, "Reward Routing: STATELESS (via MINER_SET_REWARD)");
-}
-```
+[LLP startup](../../../src/LLP/global.cpp) initializes the mining listeners
+on a full node when `mining=1`. The
+[mining server factory](../../../src/LLP/include/mining_server_factory.h)
+creates the configuration for each lane. Set `legacyminingport=0` to
+disable the separate 8-bit legacy listener.
 
 ### Server Configuration
 
-Key configuration parameters:
-- **Port:** 9323 (mainnet and testnet)
-- **Threads:** 4-16 recommended (configurable via `-miningthreads`)
-- **Timeout:** 30 seconds default (configurable via `-miningtimeout`)
-- **DDOS Protection:** Optional (enable with `-miningddos=1`)
-- **SSL/TLS:** Optional (enable with `-miningssl=1`)
+The stateless listener defaults to port `9323`, eight LLP worker threads,
+and a 300-second socket read-idle timeout. Use the
+[node configuration reference](../../reference/nexus.conf.md#mining-server-settings)
+for supported settings and the [transport guide](encrypted-mining-transports.md)
+for experimental TLS and Noise.
 
 ---
 
@@ -717,8 +684,8 @@ void StatelessMinerConnection::ProcessSubmitBlock(const Packet& packet)
 ## Cross-References
 
 **Miner Perspective:**
-- [NexusMiner Stateless Protocol](https://github.com/Nexusoft/NexusMiner/blob/main/docs/current/mining-protocols/stateless-mining.md)
-- [NexusMiner Auto-Negotiation](https://github.com/Nexusoft/NexusMiner/blob/main/docs/upgrade-guides/legacy-to-stateless.md)
+- [NexusMiner Stateless Protocol](https://github.com/NamecoinGithub/NexusMiner/blob/MINER/docs/current/mining-protocols/stateless-mining.md)
+- [NexusMiner Migration Guide](https://github.com/NamecoinGithub/NexusMiner/blob/MINER/docs/upgrade-guides/legacy-to-stateless.md)
 
 **Node Documentation:**
 - [Mining Server Architecture](mining-server.md)

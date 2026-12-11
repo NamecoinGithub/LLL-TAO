@@ -4,7 +4,7 @@
 
 **Status:** Archived (Superseded by Push Notification Protocol)  
 **Archived Date:** 2026-01-12  
-**Superseded By:** [STATELESS_MINING_PROTOCOL.md](STATELESS_MINING_PROTOCOL.md)  
+**Superseded By:** [Stateless Mining Protocol](../current/mining/stateless-protocol.md)
 
 > **PROTOCOL NOTE (2026-03):** The NEW_ROUND payload was temporarily changed to 12 bytes
 > (unified+channel+difficulty) in an earlier PR but has been **reverted to the original 16-byte
@@ -37,9 +37,9 @@
 This protocol has been **superseded by the push notification-based Stateless Mining Protocol**. The polling-based GET_ROUND mechanism described here is no longer the recommended approach.
 
 **For New Implementations:**
-- ✅ Use [STATELESS_MINING_PROTOCOL.md](STATELESS_MINING_PROTOCOL.md) - Current production protocol
-- ✅ Use [TEMPLATE_FORMAT.md](TEMPLATE_FORMAT.md) - Wire format specification
-- ✅ Use [MIGRATION_GET_ROUND_TO_GETBLOCK.md](MIGRATION_GET_ROUND_TO_GETBLOCK.md) - Migration guide
+- [Stateless Mining Protocol](../current/mining/stateless-protocol.md)
+- [Stateless Mining Reference](../reference/STATELESS_MINING_REFERENCE.md)
+- [Node upgrade and mining checklist](../upgrade-guides/upgrading-to-5.1.md)
 
 **Why This Was Deprecated:**
 - ❌ Polling creates unnecessary network traffic (12 requests/min per miner)

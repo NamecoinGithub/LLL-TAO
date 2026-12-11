@@ -137,7 +137,7 @@ Therefore, miners must refresh on `tip_moved` even when `channel_advanced` is fa
 >
 > The practical effect: the two axes are now both observable (via `HeightTracker::Snapshot`, diagnostics, `ExplainMismatch`) but neither axis gates the template refresh action on a PUSH event. `tip_moved` remains the conceptually correct reason label for the refresh; it just fires on every PUSH rather than being a conditional filter.
 >
-> See [`docs/current/mining-protocols/get-block-dedup-unified-height.md`](../../NexusMiner/docs/current/mining-protocols/get-block-dedup-unified-height.md) (NexusMiner repo) for the dedup guard that prevents rapid-burst double-requests.
+> See the [NexusMiner GET_BLOCK deduplication reference](https://github.com/NamecoinGithub/NexusMiner/blob/MINER/docs/current/mining-protocols/get-block-dedup-unified-height.md) for the guard that prevents rapid duplicate requests.
 
 ---
 

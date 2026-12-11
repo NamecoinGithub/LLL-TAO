@@ -16,17 +16,23 @@ identifies its upstream source and patches.
 
 ## Quick start
 
-1. Extract the ZIP to a folder such as `C:\NexusNode`.
+1. Compare the ZIP's SHA-256 (`Get-FileHash .\nexus-node-windows.zip`)
+   with the digest published for the downloaded asset. Then extract the ZIP
+   to a folder such as `C:\NexusNode`.
 2. Create the Nexus config directory under your Windows APPDATA folder if it
    does not already exist, then copy `nexus.conf.example` there:
 
    ```powershell
    New-Item -ItemType Directory -Force "$env:APPDATA\Nexus"
-   Copy-Item .\nexus.conf.example "$env:APPDATA\Nexus\nexus.conf"
+   $conf = "$env:APPDATA\Nexus\nexus.conf"
+   if (-not (Test-Path -LiteralPath $conf)) {
+       Copy-Item .\nexus.conf.example $conf
+   }
    ```
 
    This usually maps to
-   `C:\Users\YourUsername\AppData\Roaming\Nexus\nexus.conf`.
+   `C:\Users\YourUsername\AppData\Roaming\Nexus\nexus.conf`. If the file
+   already exists, back it up and merge the settings you need.
 3. Replace the placeholder RPC/API credentials and choose a wallet-session setup:
    - For unattended mining, uncomment `autologin=1`, `username`, `password`, and
      `pin` in `nexus.conf` and fill in an existing sigchain's credentials. After

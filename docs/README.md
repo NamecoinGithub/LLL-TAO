@@ -5,7 +5,7 @@ This directory contains the active Nexus node documentation. Historical notes an
 ## Start here
 
 - [Build guides](build/) - platform builds, build options, and RISC-V compilation.
-- [Operator guides](guides/) - API, Docker, and mining operator workflows.
+- [Operator guides](guides/) - API quick start, container support, and mining reward workflows.
 - [Current node docs](current/) - active mining, authentication, node, security, testing, and troubleshooting docs.
 - [Architecture](architecture/) - design notes and system architecture references.
 - [Protocol](protocol/) - mining protocol specifications.
@@ -18,16 +18,17 @@ This directory contains the active Nexus node documentation. Historical notes an
 - [Linux](build/build-linux.md)
 - [Raspberry Pi](build/build-linux-rpi.md)
 - [Windows](build/build-win.md)
-- [OSX](build/build-osx.md)
-- [Mobile](build/build-mobile.md)
+- [macOS](build/build-osx.md)
+- [Mobile legacy build targets](build/build-mobile.md)
 - [RISC-V](build/riscv-build-guide.md)
 - [Build parameters](build/build-params-reference.md)
 
 ## Guides
 
 - [API guide](guides/how-to-api.md)
-- [Docker guide](guides/how-to-docker.md)
+- [Container support](guides/how-to-docker.md)
 - [Mining auto-credit guide](guides/mining-auto-credit.md)
+- [Node upgrade and mining checklist](upgrade-guides/upgrading-to-5.1.md)
 
 ## Philosophy
 

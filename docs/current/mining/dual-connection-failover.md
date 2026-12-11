@@ -352,8 +352,8 @@ max_retry_count=3
 
 - [Colin Mining Agent](./mining-notification-diagnostics.md)
 - [SIM Link Architecture](./stateless-protocol.md)
-- [Session Status Protocol](./session-status.md)
-- [Failover Re-Authentication Flow](./failover-reauth-flow.md)
+- [Session Status Protocol](stateless-protocol.md#session-status-query-opcodes-219-220)
+- [Historical failover re-authentication flow](../../archive/failover-reauth-flow.md)
 
 ---
 
@@ -365,7 +365,7 @@ max_retry_count=3
 > health from the miner's perspective; the node observes the failover via the
 > `FailoverConnectionTracker` singleton and reports it in the Colin session state.
 >
-> See [failover-reauth-flow.md](./failover-reauth-flow.md) for the complete
+> See the [archived failover re-authentication flow](../../archive/failover-reauth-flow.md) for the
 > protocol description including the correct re-authentication sequence and how the
 > Colin report's **Miner Session State** section shows `fresh_auth=true` for
 > failover sessions.

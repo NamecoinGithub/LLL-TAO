@@ -43,11 +43,11 @@ The following nouns are supported for this API command-set:
 
 The following commands are direct endpoints and thus do not support the above `verb` and `noun` structure available above.
 
-[`get/balances`](#get/balance)      
+[`get/balances`](#get/balances)\
 [`get/stakeinfo`](#get/stakeinfo)   
 [`set/stake`](#set/stake)  
 [`void/transaction`](#void/transaction)   
-[`migrate/accounts`](#migrate/account)   
+[`migrate/accounts`](#migrate/accounts)
 
 Direct endpoints support filters and operators.
 
