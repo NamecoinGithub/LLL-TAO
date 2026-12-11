@@ -64,6 +64,8 @@ ________________________________________________________________________________
 #include <atomic>
 #include <chrono>
 #include <exception>
+#include <filesystem>
+#include <fstream>
 #include <functional>
 #include <stdexcept>
 #include <string>
@@ -241,6 +243,202 @@ TEST_CASE("Sector journal replay preserves writes and indexes after an erase",
     CheckState();
     REQUIRE(db.TxnCommit());
     CheckState();
+}
+
+
+TEST_CASE("Damaged sector database files do not look like a fresh ledger",
+          "[ledger][chainstate][real]")
+{
+    using Database = LLD::SectorDatabase<LLD::BinaryHashMap, LLD::BinaryLRU>;
+    const std::string name = "damaged-sector-regression";
+    const std::filesystem::path path = config::GetDataDir() + name;
+    REQUIRE_FALSE(std::filesystem::exists(path));
+    struct Cleanup
+    {
+        std::filesystem::path path;
+        ~Cleanup()
+        {
+            std::error_code error;
+            std::filesystem::remove_all(path, error);
+        }
+    } cleanup{path};
+
+    const auto first = path / "datachain" / "_block.00000";
+    const auto later = path / "datachain" / "_block.00001";
+    const auto index = path / "keychain" / "_hashmap.index";
+    const auto keys = path / "keychain" / "_hashmap.00000";
+    const auto flags = LLD::FLAGS::CREATE | LLD::FLAGS::FORCE;
+    const uint32_t buckets = 257;
+    const std::string bestKey = "hashbestchain";
+    {
+        Database db(name, flags, buckets);
+        REQUIRE_FALSE(db.HasStoredRecords());
+        REQUIRE(db.Write(bestKey, uint1024_t(1)));
+    }
+    bool readableTip = false;
+
+    SECTION("a later sector and keychain survive the loss of the first sector and index")
+    {
+        std::filesystem::rename(first, later);
+        REQUIRE(std::filesystem::remove(index));
+    }
+
+    SECTION("a later sector survives without any keychain files")
+    {
+        std::filesystem::rename(first, later);
+        REQUIRE(std::filesystem::remove(index));
+        REQUIRE(std::filesystem::remove(keys));
+    }
+
+    SECTION("only the keychain survives")
+    {
+        REQUIRE(std::filesystem::remove(first));
+        REQUIRE(std::filesystem::remove(index));
+    }
+
+    SECTION("a partial bucket must not be interpreted as zero bucket counts")
+    {
+        std::filesystem::resize_file(first, 0);
+        std::filesystem::resize_file(index, 1);
+    }
+
+    SECTION("a short index with no readable keys cannot prove emptiness")
+    {
+        std::filesystem::resize_file(first, 0);
+        std::filesystem::resize_file(index, sizeof(uint16_t));
+    }
+
+    SECTION("a complete but zeroed index disagrees with surviving keychain records")
+    {
+        std::filesystem::resize_file(first, 0);
+        std::ofstream zeroed(index, std::ios::binary | std::ios::trunc);
+        const std::string zeros(buckets * 4, '\0');
+        REQUIRE(zeroed.write(zeros.data(), zeros.size()).good());
+    }
+
+    SECTION("a complete keychain still references the zero-length sector")
+    {
+        std::filesystem::resize_file(first, 0);
+    }
+
+    SECTION("readable buckets in an old short index can still be used")
+    {
+        std::filesystem::resize_file(index, (buckets - 1) * sizeof(uint16_t));
+        readableTip = true;
+    }
+
+    const bool hasLater = std::filesystem::exists(later);
+    const bool hasIndex = std::filesystem::exists(index);
+    const bool hasKeys = std::filesystem::exists(keys);
+    const auto laterSize = hasLater ? std::filesystem::file_size(later) : 0;
+    Database db(name, flags, buckets);
+    CHECK(db.HasStoredRecords());
+    CHECK(db.IsUsable() == readableTip);
+    uint1024_t tip;
+    CHECK(db.Read(bestKey, tip) == readableTip);
+    if(readableTip)
+        CHECK(tip == 1);
+    if(hasLater)
+    {
+        CHECK_FALSE(std::filesystem::exists(first));
+        CHECK(std::filesystem::file_size(later) == laterSize);
+    }
+    if(!hasIndex && hasKeys)
+        CHECK_FALSE(std::filesystem::exists(index));
+}
+
+
+TEST_CASE("A sector database reopens only when referenced keys and data fit on disk",
+          "[ledger][chainstate][real]")
+{
+    using Database = LLD::SectorDatabase<LLD::BinaryHashMap, LLD::BinaryLRU>;
+    const std::string name = "keychain-shard-regression";
+    const std::filesystem::path path = config::GetDataDir() + name;
+    REQUIRE_FALSE(std::filesystem::exists(path));
+    struct Cleanup
+    {
+        std::filesystem::path path;
+        ~Cleanup()
+        {
+            std::error_code error;
+            std::filesystem::remove_all(path, error);
+        }
+    } cleanup{path};
+
+    const auto flags = LLD::FLAGS::CREATE | LLD::FLAGS::FORCE;
+    const std::string first = "first";
+    const std::string second = "second";
+    {
+        Database db(name, flags, 1);
+        REQUIRE(db.Write(first, std::string("value one")));
+        REQUIRE(db.Write(second, std::string("value two")));
+    }
+
+    const auto shard = path / "keychain" / "_hashmap.00001";
+    REQUIRE(std::filesystem::exists(shard));
+    bool usable = false;
+    SECTION("both colliding keys survive a healthy reopen")
+    {
+        usable = true;
+    }
+    SECTION("the later shard is missing")
+    {
+        REQUIRE(std::filesystem::remove(shard));
+    }
+    SECTION("the later shard cannot fit its referenced slot")
+    {
+        std::filesystem::resize_file(shard, 1);
+    }
+    SECTION("only the later shard references a record beyond the end of the sector")
+    {
+        const auto sector = path / "datachain" / "_block.00000";
+        std::filesystem::resize_file(sector, std::filesystem::file_size(sector) - 1);
+    }
+
+    Database db(name, flags, 1);
+    REQUIRE(db.IsUsable() == usable);
+    if(usable)
+    {
+        std::string value;
+        REQUIRE(db.Read(first, value));
+        CHECK(value == "value one");
+        REQUIRE(db.Read(second, value));
+        CHECK(value == "value two");
+    }
+}
+
+TEST_CASE("Key-only and erased entries need no sector data on reopen",
+          "[ledger][chainstate][real]")
+{
+    using Database = LLD::SectorDatabase<LLD::BinaryHashMap, LLD::BinaryLRU>;
+    const std::string name = "key-only-sector-regression";
+    const std::filesystem::path path = config::GetDataDir() + name;
+    REQUIRE_FALSE(std::filesystem::exists(path));
+    struct Cleanup
+    {
+        std::filesystem::path path;
+        ~Cleanup()
+        {
+            std::error_code error;
+            std::filesystem::remove_all(path, error);
+        }
+    } cleanup{path};
+
+    const auto flags = LLD::FLAGS::CREATE | LLD::FLAGS::FORCE;
+    const std::string erased = "erased";
+    const std::string marker = "key-only";
+    {
+        Database db(name, flags, 1);
+        REQUIRE(db.Write(erased, std::string("value")));
+        REQUIRE(db.Write(marker));
+        REQUIRE(db.Erase(erased, true));
+    }
+    std::filesystem::resize_file(path / "datachain" / "_block.00000", 0);
+
+    Database db(name, flags, 1);
+    REQUIRE(db.IsUsable());
+    CHECK(db.Exists(marker));
+    CHECK_FALSE(db.Exists(erased));
 }
 
 
@@ -1302,6 +1500,92 @@ namespace
     };
 
 } /* anonymous namespace */
+
+
+TEST_CASE("Startup refuses to publish an inconsistent on-disk tip",
+          "[ledger][chainstate][real]")
+{
+    RealCodeLedgerGuard ledgerGuard;
+    ChainStateGuard chainGuard;
+
+    uint1024_t savedBest;
+    REQUIRE(LLD::Ledger->ReadBestChain(savedBest));
+
+    struct Cleanup
+    {
+        uint1024_t savedBest;
+        const TAO::Ledger::BlockState& genesis;
+        uint1024_t block{0};
+        bool restoreGenesis{false};
+        ~Cleanup()
+        {
+            if(restoreGenesis)
+                LLD::Ledger->WriteBlock(genesis.GetHash(), genesis);
+            LLD::Ledger->WriteBestChain(savedBest);
+            if(block != 0)
+                LLD::Ledger->EraseBlock(block);
+        }
+    } cleanup{savedBest, chainGuard.savedGenesis};
+
+    uint1024_t badTip = 0x46124;
+    REQUIRE_FALSE(LLD::Ledger->HasBlock(badTip));
+    bool hasSavedTip = true;
+
+    SECTION("the persisted best block is missing")
+    {
+        REQUIRE(LLD::Ledger->WriteBestChain(badTip));
+    }
+
+    SECTION("genesis is missing from an existing ledger")
+    {
+        const auto hashGenesis = chainGuard.savedGenesis.GetHash();
+        REQUIRE(LLD::Ledger->HasBlock(hashGenesis));
+        REQUIRE(LLD::Ledger->EraseBlock(hashGenesis));
+        cleanup.restoreGenesis = true;
+
+        SECTION("the saved tip points to a missing block")
+        {
+            REQUIRE(LLD::Ledger->WriteBestChain(badTip));
+        }
+
+        SECTION("the saved tip record is also missing")
+        {
+            REQUIRE(LLD::Ledger->Erase(std::string("hashbestchain")));
+            hasSavedTip = false;
+        }
+    }
+
+    SECTION("the previous recovery left a dangling successor")
+    {
+        auto tip = TAO::Ledger::ChainState::tStateGenesis;
+        tip.hashPrevBlock = tip.GetHash();
+        ++tip.nHeight;
+        tip.hashNextBlock = badTip;
+        badTip = tip.GetHash();
+        REQUIRE_FALSE(LLD::Ledger->HasBlock(badTip));
+        REQUIRE(LLD::Ledger->WriteBlock(badTip, tip));
+        cleanup.block = badTip;
+        REQUIRE(LLD::Ledger->WriteBestChain(badTip));
+    }
+
+    const auto epoch = TAO::Ledger::ChainState::MiningReadiness().epoch;
+    REQUIRE_FALSE(TAO::Ledger::ChainState::Initialize());
+    CHECK(TAO::Ledger::ChainState::hashBestChain.load() == chainGuard.savedBestHash);
+    CHECK(TAO::Ledger::ChainState::tStateBest.load().GetHash() == chainGuard.savedBest.GetHash());
+    CHECK(TAO::Ledger::ChainState::MiningReadiness().epoch == epoch);
+
+    uint1024_t persistedBest;
+    if(hasSavedTip)
+    {
+        REQUIRE(LLD::Ledger->ReadBestChain(persistedBest));
+        CHECK(persistedBest == badTip);
+    }
+    else
+        CHECK_FALSE(LLD::Ledger->ReadBestChain(persistedBest));
+
+    if(cleanup.restoreGenesis)
+        CHECK_FALSE(LLD::Ledger->HasBlock(chainGuard.savedGenesis.GetHash()));
+}
 
 
 TEST_CASE("Checkpoint hardening preserves an intermediate connected block's timespan boundary",

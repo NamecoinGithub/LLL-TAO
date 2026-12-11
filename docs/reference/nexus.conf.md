@@ -186,6 +186,26 @@ an API server switch. `sslcertificate`, `sslcertificatekey` and
 context. See the [API quick start](../guides/how-to-api.md) and
 [wire protocol](../API/PROTOCOL.MD).
 
+## Database Settings
+
+### Startup after an unclean shutdown
+
+If genesis is unreadable in an existing chain database, the best-chain record
+points to an unreadable block, or a full node's saved tip still points to a
+successor, the node stops before starting network or staking services.
+Recreating genesis or rewriting the tip cannot repair transaction indexes or
+other chain state that may have been partially committed. If an LLD database
+cannot open safely, startup stops before replaying or clearing recovery
+journals. This includes missing or truncated keychain shards, keychain entries
+pointing beyond sector files, and missing or empty keychains when sector data
+still exists. A full node creates genesis only when all consensus databases
+are empty, not when the ledger alone is missing.
+
+Stop the node and preserve a copy of the data directory and logs before
+recovery. Restore a known-good, consistent blockchain data backup or resync
+from scratch. Keep wallet files and keys separate and backed up; do not delete
+them when replacing blockchain data.
+
 ## Advanced Settings
 
 | Setting | Default | Meaning |

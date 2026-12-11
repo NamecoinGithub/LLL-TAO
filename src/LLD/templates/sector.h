@@ -17,6 +17,7 @@ ________________________________________________________________________________
 
 
 #include <LLD/include/enum.h>
+#include <LLD/include/storage_files.h>
 #include <LLD/include/version.h>
 #include <LLD/templates/key.h>
 #include <LLD/templates/transaction.h>
@@ -127,6 +128,8 @@ namespace LLD
         mutable uint32_t nCurrentFile;
         mutable uint32_t nCurrentFileSize;
 
+        bool fDatachainUsable{false};
+
 
         /* Cache Writer Thread. */
         std::thread CacheWriterThread;
@@ -159,6 +162,9 @@ namespace LLD
         /** Database Flags. **/
         uint8_t nFlags;
 
+    private:
+
+        void Initialize(uint64_t nBuckets);
 
     public:
 
@@ -172,12 +178,10 @@ namespace LLD
         virtual ~SectorDatabase();
 
 
-        /** Initialize
-         *
-         *  Initialize Sector Database.
-         *
-         **/
-        void Initialize();
+        /** Whether the datachain or keychain has records or could not be verified empty. **/
+        bool HasStoredRecords() const;
+
+        bool IsUsable() const { return fDatachainUsable && pSectorKeys->IsUsable(); }
 
 
         /** Exists
@@ -349,7 +353,7 @@ namespace LLD
             {
                 /* Get our path to use. */
                 const std::string strPath =
-                    debug::safe_printstr(strBaseLocation, "_block.", std::setfill('0'), std::setw(5), nFile);
+                    NumberedFile(strBaseLocation, SECTOR_FILE_PREFIX, nFile);
 
                 /* Check filesize. */
                 const int64_t nFileSize =

@@ -304,20 +304,15 @@ int main(int argc, char** argv)
         /* Initialize minimal subsystems for forensic analysis */
         debug::log(0, FUNCTION, "Starting forensic fork analysis...");
         
-        /* Initialize LLD to access blockchain data */
-        LLD::Initialize();
-        
-        /* Initialize ChainState to access block data */
-        TAO::Ledger::ChainState::Initialize();
-        
-        /* Run comprehensive forensic analysis */
-        LLP::ForensicForkInfo info = LLP::ChannelStateManager::AnalyzeChannelHeightDiscrepancy();
+        const bool fChainInitialized = LLD::Initialize() && TAO::Ledger::ChainState::Initialize();
+        if(fChainInitialized)
+            LLP::ChannelStateManager::AnalyzeChannelHeightDiscrepancy();
         
         /* Shutdown and exit */
         LLD::Shutdown();
         debug::Shutdown();
         
-        return 0;
+        return fChainInitialized ? EXIT_SUCCESS : EXIT_FAILURE;
     }
     
     /* Handle channel statistics output */
@@ -327,21 +322,15 @@ int main(int argc, char** argv)
         /* Initialize minimal subsystems for stats */
         debug::log(0, FUNCTION, "Retrieving channel height statistics...");
         
-        /* Initialize LLD to access blockchain data */
-        LLD::Initialize();
-        
-        /* Initialize ChainState to access block data */
-        TAO::Ledger::ChainState::Initialize();
-        
-        /* Get and output statistics */
-        std::string strStats = LLP::ChannelStateManager::GetChannelHeightStatistics();
-        debug::log(0, "\n", strStats);
+        const bool fChainInitialized = LLD::Initialize() && TAO::Ledger::ChainState::Initialize();
+        if(fChainInitialized)
+            debug::log(0, "\n", LLP::ChannelStateManager::GetChannelHeightStatistics());
         
         /* Shutdown and exit */
         LLD::Shutdown();
         debug::Shutdown();
         
-        return 0;
+        return fChainInitialized ? EXIT_SUCCESS : EXIT_FAILURE;
     }
 
 
@@ -371,22 +360,27 @@ int main(int argc, char** argv)
     bool fFailed = config::fShutdown.load();
     bool fDispatchInitialized = false;
     bool fLegacyInitialized = false;
-    bool fLLPFailed = false;
+    bool fStartupFailed = false;
     if(!fFailed)
     {
-        /* Initialize LLD. */
-        LLD::Initialize();
+        if(LLD::Initialize())
+        {
+            TAO::Ledger::Dispatch::Initialize();
+            fDispatchInitialized = true;
+            fStartupFailed = !TAO::Ledger::ChainState::Initialize();
+        }
+        else
+            fStartupFailed = true;
 
+        if(fStartupFailed)
+        {
+            config::fShutdown.store(true);
+            fFailed = true;
+        }
+    }
 
-        /* Initialize dispatch relays. */
-        TAO::Ledger::Dispatch::Initialize();
-        fDispatchInitialized = true;
-
-
-        /* Initialize ChainState. */
-        TAO::Ledger::ChainState::Initialize();
-
-
+    if(!fFailed)
+    {
         /* Run our LLD indexing operations. */
         LLD::Indexing();
 
@@ -404,7 +398,7 @@ int main(int argc, char** argv)
         if(!fFailed && (!LLP::Initialize() || config::fShutdown.load()))
         {
             config::fShutdown.store(true);
-            fLLPFailed = true;
+            fStartupFailed = true;
             fFailed = true;
         }
     }
@@ -497,5 +491,5 @@ int main(int argc, char** argv)
     debug::Shutdown();
 
 
-    return fLLPFailed ? EXIT_FAILURE : EXIT_SUCCESS;
+    return fStartupFailed ? EXIT_FAILURE : EXIT_SUCCESS;
 }

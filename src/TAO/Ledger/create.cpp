@@ -2073,6 +2073,14 @@ namespace TAO::Ledger
         /* Check for genesis from disk. */
         if(!LLD::Ledger->ReadBlock(hashGenesis, ChainState::tStateGenesis))
         {
+            /* A failed genesis read is not proof that this is a fresh database. */
+            const bool fHasRecords = config::fClient.load()
+                ? LLD::Ledger->HasStoredRecords() || LLD::Client->HasStoredRecords()
+                : LLD::HasConsensusRecords();
+            if(fHasRecords)
+                return debug::error(FUNCTION, "failed to read genesis from an existing chain database",
+                    "; restore trusted blockchain data or resync");
+
             /* Check for client mode. */
             BlockState state;
             if(config::fClient.load())
