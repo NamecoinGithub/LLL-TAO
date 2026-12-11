@@ -127,6 +127,8 @@ namespace LLD
         mutable uint32_t nCurrentFile;
         mutable uint32_t nCurrentFileSize;
 
+        bool fDatachainUncertain{false};
+
 
         /* Cache Writer Thread. */
         std::thread CacheWriterThread;
@@ -180,7 +182,7 @@ namespace LLD
         void Initialize();
 
 
-        /** Whether the datachain or keychain has stored records, even if unreadable. **/
+        /** Whether the datachain or keychain has records or could not be verified empty. **/
         bool HasStoredRecords() const;
 
 

@@ -60,6 +60,9 @@ namespace LLD
         /** Total elements in hashmap for quick inserts. **/
         std::vector<uint16_t> hashmap;
 
+        enum class IndexState { Unusable, Short, Complete };
+        IndexState indexState{IndexState::Unusable};
+
 
         /** The Maximum buckets allowed in the hashmap. */
         uint32_t HASHMAP_TOTAL_BUCKETS;
@@ -144,8 +147,8 @@ namespace LLD
         void Initialize();
 
 
-        /** Whether the keychain has any buckets that have held records. **/
-        bool HasUsedBuckets() const;
+        /** Whether buckets have held records or the index could not be loaded. **/
+        bool MayHaveRecords() const;
 
 
         /** Get

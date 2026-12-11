@@ -107,6 +107,8 @@ namespace LLD
     template<class KeychainType, class CacheType>
     void SectorDatabase<KeychainType, CacheType>::Initialize()
     {
+        fDatachainUncertain = false;
+
         /* Create directories if they don't exist yet. */
         if(nFlags & FLAGS::CREATE && !filesystem::exists(strBaseLocation) && filesystem::create_directories(strBaseLocation))
             debug::log(0, FUNCTION, "Generated Path ", strBaseLocation);
@@ -122,14 +124,29 @@ namespace LLD
             const int64_t nSize = filesystem::size(strPath);
             if(nSize == -1)
             {
+                const bool fMissingFirst = nCurrentFile == 0;
                 /* Assign the Current Size and File. */
                 if(nCurrentFile > 0)
                     --nCurrentFile;
-                else
+
+                if(nCurrentFile == 0 && nCurrentFileSize == 0)
                 {
-                    /* Create a new file if it doesn't exist. */
-                    std::ofstream cStream(strPath, std::ios::binary | std::ios::out | std::ios::trunc);
-                    cStream.close();
+                    /* A gap in sector numbering must not hide surviving files. */
+                    if(!filesystem::directory_is_empty(strBaseLocation, "_block.", fMissingFirst ? "" : "_block.00000"))
+                    {
+                        fDatachainUncertain = true;
+                        debug::error(FUNCTION, "cannot verify datachain is empty at ", strBaseLocation);
+                    }
+                    else if(fMissingFirst)
+                    {
+                        std::ofstream stream(strPath, std::ios::binary | std::ios::out | std::ios::trunc);
+                        stream.close();
+                        if(!stream)
+                        {
+                            fDatachainUncertain = true;
+                            debug::error(FUNCTION, "could not create first sector ", strPath);
+                        }
+                    }
                 }
 
                 break;
@@ -152,11 +169,11 @@ namespace LLD
     {
         {
             SHARED_LOCK(SECTOR_MUTEX);
-            if(nCurrentFile != 0 || nCurrentFileSize != 0)
+            if(fDatachainUncertain || nCurrentFile != 0 || nCurrentFileSize != 0)
                 return true;
         }
 
-        return pSectorKeys->HasUsedBuckets();
+        return pSectorKeys->MayHaveRecords();
     }
 
 

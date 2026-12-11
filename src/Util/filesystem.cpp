@@ -14,6 +14,7 @@ ________________________________________________________________________________
 #ifdef WIN32 //TODO: use GetFullPathNameW in system_complete if getcwd not supported
 
 #else
+#include <dirent.h>
 #include <fcntl.h>
 #include <unistd.h>
 #endif
@@ -23,6 +24,7 @@ ________________________________________________________________________________
 #include <cstring>
 #include <iostream>
 #include <fstream>
+#include <string_view>
 
 #include <Util/include/debug.h>
 #include <Util/include/filesystem.h>
@@ -186,6 +188,58 @@ namespace filesystem
         struct stat statbuf;
 
         return stat(strPath.c_str(), &statbuf) == 0;
+    }
+
+    bool directory_is_empty(const std::string& strPath, const std::string& strPrefix, const std::string& strIgnore)
+    {
+        if(strPath.empty())
+            return false;
+
+        const auto Matches = [&](std::string_view name)
+        {
+            return name != "." && name != ".." && name != strIgnore && name.starts_with(strPrefix);
+        };
+
+    #ifdef WIN32
+        const auto pattern = strPath + (strPath.back() == '/' || strPath.back() == '\\' ? "*" : "/*");
+        WIN32_FIND_DATA data;
+        const HANDLE handle = FindFirstFile(pattern.c_str(), &data);
+        if(handle == INVALID_HANDLE_VALUE)
+            return GetLastError() == ERROR_FILE_NOT_FOUND && is_directory(strPath);
+
+        bool fEmpty = true;
+        do
+        {
+            if(Matches(data.cFileName))
+            {
+                fEmpty = false;
+                break;
+            }
+        } while(FindNextFile(handle, &data));
+
+        fEmpty = fEmpty && GetLastError() == ERROR_NO_MORE_FILES;
+        FindClose(handle);
+        return fEmpty;
+    #else
+        DIR* directory = opendir(strPath.c_str());
+        if(!directory)
+            return false;
+
+        bool fEmpty = true;
+        errno = 0;
+        while(const auto* entry = readdir(directory))
+        {
+            if(Matches(entry->d_name))
+            {
+                fEmpty = false;
+                break;
+            }
+        }
+
+        fEmpty = fEmpty && errno == 0;
+        closedir(directory);
+        return fEmpty;
+    #endif
     }
 
 

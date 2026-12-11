@@ -156,16 +156,20 @@ namespace LLD
     }
 
 
-    bool BinaryHashMap::HasUsedBuckets() const
+    bool BinaryHashMap::MayHaveRecords() const
     {
         LOCK(KEY_MUTEX);
-        return std::any_of(hashmap.begin(), hashmap.end(), [](uint16_t nEntries) { return nEntries != 0; });
+        return indexState != IndexState::Complete
+            || std::any_of(hashmap.begin(), hashmap.end(), [](uint16_t nEntries) { return nEntries != 0; });
     }
 
 
     /*  Read a key index from the disk hashmaps. */
     void BinaryHashMap::Initialize()
     {
+        indexState = IndexState::Unusable;
+        bool fShortIndex = false;
+
         /* Create directories if they don't exist yet. */
         if(!filesystem::exists(strBaseLocation) && filesystem::create_directories(strBaseLocation))
             debug::log(0, FUNCTION, "Generated Path ", strBaseLocation);
@@ -174,13 +178,25 @@ namespace LLD
         std::string index = debug::safe_printstr(strBaseLocation, "_hashmap.index");
         if(!filesystem::exists(index))
         {
+            /* Do not replace a missing index if keychain files survived. */
+            if(!filesystem::directory_is_empty(strBaseLocation))
+            {
+                debug::error(FUNCTION, "missing hashmap index in nonempty or unreadable keychain ", strBaseLocation);
+                return;
+            }
+
             /* Generate empty space for new file. */
-            const static std::vector<uint8_t> vSpace(HASHMAP_TOTAL_BUCKETS * 4, 0);
+            const std::vector<uint8_t> vSpace(HASHMAP_TOTAL_BUCKETS * 4, 0);
 
             /* Write the new disk index .*/
             std::fstream stream(index, std::ios::out | std::ios::binary | std::ios::trunc);
-            stream.write((char*)&vSpace[0], vSpace.size());
+            stream.write(reinterpret_cast<const char*>(vSpace.data()), vSpace.size());
             stream.close();
+            if(!stream)
+            {
+                debug::error(FUNCTION, "could not create hashmap index ", index);
+                return;
+            }
 
             /* Debug output showing generation of disk index. */
             debug::log(0, FUNCTION, "Generated Disk Index of ", vSpace.size(), " bytes");
@@ -194,7 +210,20 @@ namespace LLD
 
             /* Read the disk index bytes. */
             std::fstream stream(index, std::ios::in | std::ios::binary);
-            stream.read((char*)&vIndex[0], vIndex.size());
+            if(!stream.read(reinterpret_cast<char*>(vIndex.data()), vIndex.size()))
+            {
+                const auto nRead = stream.gcount();
+                if(stream.bad() || !stream.eof() || nRead == 0 || nRead % sizeof(uint16_t) != 0)
+                {
+                    debug::error(FUNCTION, "could not read hashmap index ", index);
+                    return;
+                }
+
+                /* Older databases could be created with fewer buckets on disk.
+                 * Keep readable buckets, but a short index cannot prove emptiness. */
+                fShortIndex = true;
+                debug::log(1, FUNCTION, "short hashmap index ", index, ": read ", nRead, " of ", vIndex.size(), " bytes");
+            }
             stream.close();
 
             /* Deserialize the values into memory index. */
@@ -231,6 +260,7 @@ namespace LLD
 
         /* Load the stream object into the stream LRU cache. */
         fileCache->Put(0, new std::fstream(file, std::ios::in | std::ios::out | std::ios::binary));
+        indexState = fShortIndex ? IndexState::Short : IndexState::Complete;
     }
 
 
@@ -238,6 +268,8 @@ namespace LLD
     bool BinaryHashMap::Get(const std::vector<uint8_t>& vKey, SectorKey &cKey)
     {
         LOCK(KEY_MUTEX);
+        if(indexState == IndexState::Unusable)
+            return false;
 
         /* Get the assigned bucket for the hashmap. */
         uint32_t nBucket = GetBucket(vKey);
@@ -319,6 +351,8 @@ namespace LLD
     bool BinaryHashMap::Put(const SectorKey& cKey)
     {
         LOCK(KEY_MUTEX);
+        if(indexState == IndexState::Unusable)
+            return debug::error(FUNCTION, "cannot write to an unusable hashmap index");
 
         /* Get the assigned bucket for the hashmap. */
         uint32_t nBucket = GetBucket(cKey.vKey);
@@ -511,6 +545,9 @@ namespace LLD
     /* Flush all buffers to disk if using ACID transaction. */
     void BinaryHashMap::Flush()
     {
+        if(indexState == IndexState::Unusable)
+            return;
+
         /* Check index file handle is open. */
         if(!pindex->is_open())
             pindex->open(debug::safe_printstr(strBaseLocation, "_hashmap.index"), std::ios::in | std::ios::out | std::ios::binary);

@@ -64,6 +64,8 @@ ________________________________________________________________________________
 #include <atomic>
 #include <chrono>
 #include <exception>
+#include <filesystem>
+#include <fstream>
 #include <functional>
 #include <stdexcept>
 #include <string>
@@ -241,6 +243,94 @@ TEST_CASE("Sector journal replay preserves writes and indexes after an erase",
     CheckState();
     REQUIRE(db.TxnCommit());
     CheckState();
+}
+
+
+TEST_CASE("Damaged sector database files do not look like a fresh ledger",
+          "[ledger][chainstate][real]")
+{
+    using Database = LLD::SectorDatabase<LLD::BinaryHashMap, LLD::BinaryLRU>;
+    const std::string name = "damaged-sector-regression";
+    const std::filesystem::path path = config::GetDataDir() + name;
+    REQUIRE_FALSE(std::filesystem::exists(path));
+    struct Cleanup
+    {
+        std::filesystem::path path;
+        ~Cleanup()
+        {
+            std::error_code error;
+            std::filesystem::remove_all(path, error);
+        }
+    } cleanup{path};
+
+    const auto first = path / "datachain" / "_block.00000";
+    const auto later = path / "datachain" / "_block.00001";
+    const auto index = path / "keychain" / "_hashmap.index";
+    const auto keys = path / "keychain" / "_hashmap.00000";
+    const auto flags = LLD::FLAGS::CREATE | LLD::FLAGS::FORCE;
+    const uint32_t buckets = 257;
+    const std::string bestKey = "hashbestchain";
+    {
+        Database db(name, flags, buckets);
+        REQUIRE_FALSE(db.HasStoredRecords());
+        REQUIRE(db.Write(bestKey, uint1024_t(1)));
+    }
+    bool readableTip = false;
+
+    SECTION("a later sector and keychain survive the loss of the first sector and index")
+    {
+        std::filesystem::rename(first, later);
+        REQUIRE(std::filesystem::remove(index));
+    }
+
+    SECTION("a later sector survives without any keychain files")
+    {
+        std::filesystem::rename(first, later);
+        REQUIRE(std::filesystem::remove(index));
+        REQUIRE(std::filesystem::remove(keys));
+    }
+
+    SECTION("only the keychain survives")
+    {
+        REQUIRE(std::filesystem::remove(first));
+        REQUIRE(std::filesystem::remove(index));
+    }
+
+    SECTION("a partial bucket must not be interpreted as zero bucket counts")
+    {
+        std::filesystem::resize_file(first, 0);
+        std::filesystem::resize_file(index, 1);
+    }
+
+    SECTION("a short index with no readable keys cannot prove emptiness")
+    {
+        std::filesystem::resize_file(first, 0);
+        std::filesystem::resize_file(index, sizeof(uint16_t));
+    }
+
+    SECTION("readable buckets in an old short index can still be used")
+    {
+        std::filesystem::resize_file(index, (buckets - 1) * sizeof(uint16_t));
+        readableTip = true;
+    }
+
+    const bool hasLater = std::filesystem::exists(later);
+    const bool hasIndex = std::filesystem::exists(index);
+    const bool hasKeys = std::filesystem::exists(keys);
+    const auto laterSize = hasLater ? std::filesystem::file_size(later) : 0;
+    Database db(name, flags, buckets);
+    CHECK(db.HasStoredRecords());
+    uint1024_t tip;
+    CHECK(db.Read(bestKey, tip) == readableTip);
+    if(readableTip)
+        CHECK(tip == 1);
+    if(hasLater)
+    {
+        CHECK_FALSE(std::filesystem::exists(first));
+        CHECK(std::filesystem::file_size(later) == laterSize);
+    }
+    if(!hasIndex && hasKeys)
+        CHECK_FALSE(std::filesystem::exists(index));
 }
 
 

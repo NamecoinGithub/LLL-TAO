@@ -125,6 +125,10 @@ namespace filesystem
      **/
     bool is_directory(const std::string& strPath);
 
+    /** True if the directory can be read and has no matching entries. **/
+    bool directory_is_empty(const std::string& strPath, const std::string& strPrefix = "",
+                            const std::string& strIgnore = "");
+
 
     /** create_directories
      *
