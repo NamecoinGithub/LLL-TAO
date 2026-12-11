@@ -478,7 +478,7 @@ namespace TAO
 
                             /* Ask the random node for our orphan data. */
                             if(pCheck && pCheck->Connected())
-                                pCheck->PushMessage(LLP::TritiumNode::ACTION::GET, uint8_t(LLP::TritiumNode::TYPES::TRANSACTION), tx.hashPrevTx);
+                                pCheck->RequestTritiumTransaction(tx.hashPrevTx);
                             else
                                 debug::log(1, FUNCTION, "No connected peer to request orphan predecessor ", tx.hashPrevTx.SubString());
                         }
@@ -1563,8 +1563,7 @@ namespace TAO
                                 LLP::TRITIUM_SERVER->RandomConnection();
 
                             if(pRandom && pRandom->Connected())
-                                pRandom->PushMessage(LLP::TritiumNode::ACTION::GET,
-                                    uint8_t(LLP::TritiumNode::TYPES::TRANSACTION), tInfo.hashPrevTx);
+                                pRandom->RequestTritiumTransaction(tInfo.hashPrevTx);
                         }
 
                         /* Bound and increment the retry counter for this genesis. */

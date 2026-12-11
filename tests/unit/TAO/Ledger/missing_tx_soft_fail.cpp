@@ -5342,6 +5342,104 @@ TEST_CASE("Block inventory request tracking is bounded and reuses expired entrie
 }
 
 #ifndef WIN32
+TEST_CASE("A peer can answer a standalone predecessor GET before transaction subscription",
+    "[ledger][process][predecessor-response]")
+{
+    using Node = LLP::TritiumNode;
+    LedgerGuard env;
+    TAO::Ledger::Transaction predecessor;
+    predecessor.hashGenesis = uint256_t(0x73205);
+    predecessor.nTimestamp = runtime::unifiedtimestamp();
+    const uint512_t hash = predecessor.GetHash();
+    REQUIRE(LLD::Ledger->WriteTx(hash, predecessor));
+
+    int fds[2] = {-1, -1};
+    Node requester;
+    Node responder;
+    struct Cleanup
+    {
+        Node& requester;
+        Node& responder;
+        int (&fds)[2];
+        uint512_t hash;
+        ~Cleanup()
+        {
+            requester.fd = responder.fd = -1;
+            for(int fd : fds)
+                if(fd >= 0)
+                    close(fd);
+            LLD::Ledger->EraseTx(hash);
+        }
+    } cleanup{requester, responder, fds, hash};
+    REQUIRE(socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0);
+    requester.fd = fds[0];
+    responder.fd = fds[1];
+    for(Node* peer : {&requester, &responder})
+    {
+        peer->events = POLLIN;
+        peer->nCurrentSession = 1;
+        peer->nProtocolVersion = LLP::PROTOCOL_VERSION;
+    }
+
+    const auto readPacket = [](Node& from, Node& to, uint16_t message)
+    {
+        while(from.Buffered() > 0)
+            REQUIRE(from.Flush() > 0);
+        to.ReadPacket();
+        REQUIRE(to.PacketComplete());
+        REQUIRE(to.INCOMING.MESSAGE == message);
+    };
+
+    SECTION("Only the requesting connection can consume the reply, once")
+    {
+        REQUIRE(requester.RequestTritiumTransaction(hash));
+        const auto sent = requester.PACKETS.load();
+        REQUIRE(requester.RequestTritiumTransaction(hash));
+        REQUIRE(requester.PACKETS.load() == sent);
+        readPacket(requester, responder, Node::ACTION::GET);
+        REQUIRE(responder.ProcessPacket());
+        readPacket(responder, requester, Node::TYPES::TRANSACTION);
+
+        responder.INCOMING = requester.INCOMING;
+        REQUIRE_FALSE(responder.ProcessPacket());
+        REQUIRE(requester.ProcessPacket());
+        REQUIRE_FALSE(requester.ProcessPacket());
+    }
+
+    SECTION("A pending GET does not authorize an unrelated transaction")
+    {
+        REQUIRE(requester.RequestTritiumTransaction(uint512_t(0x73205)));
+        REQUIRE(responder.PushMessage(Node::TYPES::TRANSACTION, uint8_t(Node::SPECIFIER::TRITIUM), predecessor));
+        readPacket(responder, requester, Node::TYPES::TRANSACTION);
+        REQUIRE_FALSE(requester.ProcessPacket());
+    }
+
+    SECTION("A failed send does not authorize a reply")
+    {
+        requester.fd = -1;
+        const bool sent = requester.RequestTritiumTransaction(hash);
+        requester.fd = fds[0];
+        REQUIRE_FALSE(sent);
+        REQUIRE(responder.PushMessage(Node::TYPES::TRANSACTION, uint8_t(Node::SPECIFIER::TRITIUM), predecessor));
+        readPacket(responder, requester, Node::TYPES::TRANSACTION);
+        REQUIRE_FALSE(requester.ProcessPacket());
+    }
+
+    SECTION("A full request queue retains its pending replies")
+    {
+        REQUIRE(requester.RequestTritiumTransaction(hash));
+        for(uint32_t n = 1; n < 64; ++n)
+            REQUIRE(requester.RequestTritiumTransaction(uint512_t(n)));
+        REQUIRE_FALSE(requester.RequestTritiumTransaction(uint512_t(64)));
+
+        readPacket(requester, responder, Node::ACTION::GET);
+        REQUIRE(responder.ProcessPacket());
+        readPacket(responder, requester, Node::TYPES::TRANSACTION);
+        REQUIRE(requester.ProcessPacket());
+        REQUIRE(requester.RequestTritiumTransaction(uint512_t(64)));
+    }
+}
+
 TEST_CASE("Incomplete block responses cannot bypass the BESTCHAIN GET throttle",
     "[ledger][process][bestchain][retry][inventory]")
 {

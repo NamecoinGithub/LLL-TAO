@@ -149,6 +149,8 @@ flowchart TD
 
 `ProcessOrphans` runs **before `Accept` returns**. Any code that treats "just accepted" as a single transaction is wrong if a dependent was waiting.
 
+When `Accept()` or `Check()` asks a Tritium peer for a missing sigchain predecessor, the peer can return a standalone transaction before normal transaction subscriptions are enabled. Recovery tracks up to 64 outstanding hashes per connection, for up to 30 seconds each. A matching reply consumes the request. This does not open a block transaction response window, enable a subscription, or skip mempool validation.
+
 ---
 
 ## 5. What not to do

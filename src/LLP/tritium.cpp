@@ -65,6 +65,7 @@ ________________________________________________________________________________
 #include <Util/include/version.h>
 
 
+#include <algorithm>
 #include <climits>
 #include <memory>
 #include <iomanip>
@@ -80,6 +81,8 @@ namespace LLP
     TritiumNode::Inventory TritiumNode::tInventory;
 
     static BlockInventoryRequests blockInventoryRequests;
+
+    static constexpr size_t MAX_PENDING_TX_REQUESTS_PER_PEER = 64;
 
 
     /* [Option 3] Global cooldown timestamp for the periodic, chain-tip-independent
@@ -709,6 +712,7 @@ namespace LLP
                      * any diagnostic log message. */
                     {
                         LOCK(m_txRespWindowMutex);
+                        m_pendingTxRequests.clear();
                         if(m_txRespWindow.IsActive())
                         {
                             debug::log(2, NODE, "tx-response-window closed: disconnect",
@@ -3540,46 +3544,46 @@ namespace LLP
             /* Handle incoming transaction. */
             case TYPES::TRANSACTION:
             {
-                /* Check for subscription — or an active SPECIFIER::TRANSACTIONS
-                 * response window opened by a prior GET/LIST request to this peer.
-                 *
-                 * During initial sync NODE sends ACTION::GET/LIST with
-                 * SPECIFIER::TRANSACTIONS which causes the peer to send one or more
-                 * raw TYPES::TRANSACTION messages before the requested block.  The
-                 * node is NOT subscribed to SUBSCRIPTION::TRANSACTION at that time,
-                 * but those packets are expected and must not be force-dropped.
-                 *
-                 * Truly unsolicited raw transaction traffic (no active window, no
-                 * subscription) continues to be hard-dropped here. */
-                if(!(nSubscriptions & SUBSCRIPTION::TRANSACTION))
+                /* Without a subscription or block response window, only the
+                 * exact reply to a pending standalone Tritium GET is allowed. */
+                bool fAuthorized = (nSubscriptions & SUBSCRIPTION::TRANSACTION) != 0;
+                if(!fAuthorized)
                 {
-                    bool fAuthorizedByWindow = false;
+                    bool fPendingRequest = false;
                     {
                         LOCK(m_txRespWindowMutex);
                         if(m_txRespWindow.IsActive())
                         {
                             const uint64_t nNow = runtime::timestamp();
                             TxResponseCloseReason eReason;
-                            fAuthorizedByWindow = CheckAndUseTxResponseWindow(m_txRespWindow, nNow, &eReason);
-                            if(!fAuthorizedByWindow)
+                            fAuthorized = CheckAndUseTxResponseWindow(m_txRespWindow, nNow, &eReason);
+                            if(!fAuthorized)
                             {
                                 /* Window was active but is now closed due to expiry or budget. */
                                 debug::log(2, NODE, "tx-response-window closed: ",
                                     (eReason == TxResponseCloseReason::EXPIRED ? "expired" : "budget exhausted"),
                                     " tx_count=", m_txRespWindow.nTxCount,
-                                    " session=", nCurrentSession,
-                                    "; treating further transactions as unsolicited");
+                                    " session=", nCurrentSession);
                             }
+                        }
+                        if(!fAuthorized && !m_pendingTxRequests.empty())
+                        {
+                            const auto now = std::chrono::steady_clock::now();
+                            fPendingRequest = std::any_of(m_pendingTxRequests.begin(), m_pendingTxRequests.end(),
+                                [now](const auto& request) { return request.second > now; });
                         }
                     }
 
-                    if(!fAuthorizedByWindow)
+                    if(!fAuthorized && !fPendingRequest)
                         return debug::drop(NODE, "TYPES::TRANSACTION: unsolicited data");
                 }
 
                 /* Get the specifier. */
                 uint8_t nSpecifier = 0;
                 ssPacket >> nSpecifier;
+
+                if(!fAuthorized && nSpecifier != SPECIFIER::TRITIUM)
+                    return debug::drop(NODE, "TYPES::TRANSACTION: unsolicited data");
 
                 /* Switch based on type. */
                 switch(nSpecifier)
@@ -3639,6 +3643,19 @@ namespace LLP
 
                         /* Cache our txid. */
                         const uint512_t hashTx = tx.GetHash();
+
+                        {
+                            LOCK(m_txRespWindowMutex);
+                            const auto request = m_pendingTxRequests.find(hashTx);
+                            if(request != m_pendingTxRequests.end())
+                            {
+                                fAuthorized = fAuthorized || request->second > std::chrono::steady_clock::now();
+                                m_pendingTxRequests.erase(request);
+                            }
+                        }
+
+                        if(!fAuthorized)
+                            return debug::drop(NODE, "TYPES::TRANSACTION: unsolicited data");
 
                         /* Only process if transaction is not on disk. */
                         if(!LLD::Ledger->HasTx(hashTx, TAO::Ledger::FLAGS::MEMPOOL))
@@ -4602,6 +4619,35 @@ namespace LLP
     }
 
 
+
+
+    bool TritiumNode::RequestTritiumTransaction(const uint512_t& hashTx)
+    {
+        /* Hold the lock through queueing so a fast reply cannot be checked
+         * before the request is registered. */
+        LOCK(m_txRespWindowMutex);
+        const auto now = std::chrono::steady_clock::now();
+        std::erase_if(m_pendingTxRequests, [now](const auto& request) { return request.second <= now; });
+
+        if(m_pendingTxRequests.count(hashTx))
+            return true;
+
+        if(m_pendingTxRequests.size() >= MAX_PENDING_TX_REQUESTS_PER_PEER)
+        {
+            debug::log(2, NODE, "standalone transaction GET limit reached: ", hashTx.SubString());
+            return false;
+        }
+
+        if(!PushMessage(ACTION::GET, uint8_t(TYPES::TRANSACTION), hashTx))
+        {
+            debug::log(2, NODE, "standalone transaction GET could not be queued: ", hashTx.SubString());
+            return false;
+        }
+
+        m_pendingTxRequests.emplace(hashTx, std::chrono::steady_clock::now()
+            + std::chrono::seconds(TX_RESPONSE_WINDOW_GET_TTL_SECONDS));
+        return true;
+    }
 
 
     /* Open a bounded SPECIFIER::TRANSACTIONS response window on this peer. */

@@ -34,6 +34,7 @@ ________________________________________________________________________________
 
 #include <atomic>
 #include <chrono>
+#include <map>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -534,7 +535,10 @@ namespace LLP
          *  sync peer fires off a GET to a randomly-selected helper peer). **/
         TxResponseWindow m_txRespWindow;
 
-        /** Mutex protecting m_txRespWindow against concurrent DataThread access. **/
+        /** Standalone Tritium transaction GETs, keyed by hash with a monotonic deadline. **/
+        std::map<uint512_t, std::chrono::steady_clock::time_point> m_pendingTxRequests;
+
+        /** Protects block response windows and standalone requests across DataThreads. **/
         std::mutex m_txRespWindowMutex;
 
 
@@ -866,6 +870,9 @@ namespace LLP
 
         /** Close a GET window only when its requested block was received. **/
         void CloseTxResponseWindowForBlock(const uint1024_t& hashBlock);
+
+        /** Queue a standalone Tritium transaction GET, or coalesce a pending GET for the same hash. **/
+        bool RequestTritiumTransaction(const uint512_t& hashTx);
 
 
         /** NewMessage
