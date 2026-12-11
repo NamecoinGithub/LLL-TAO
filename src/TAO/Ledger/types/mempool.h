@@ -254,6 +254,9 @@ namespace TAO
              *  cap is hit, matching the mapConflictRetries pattern. **/
             std::map<uint256_t, uint32_t> mapUnknownAncestorRetries;
 
+            /** Start the next conflict sweep after the last successfully requested genesis. **/
+            uint256_t hashLastUnknownAncestorRequest{0};
+
 
             /** Genesis-ids for which an UNKNOWN-ancestor STRANDED_STATE
              *  diagnostic has already been emitted during the current

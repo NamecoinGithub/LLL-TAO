@@ -3101,19 +3101,7 @@ namespace LLP
                                 {
                                     try
                                     {
-                                        const uint64_t nWindowRequest =
-                                            pnode->OpenTxResponseWindow(TxResponseKind::GET, block.hashMissing);
-                                        try
-                                        {
-                                            if(!pnode->PushMessage(ACTION::GET, uint8_t(SPECIFIER::TRANSACTIONS),
-                                                uint8_t(TYPES::BLOCK), block.hashMissing))
-                                                pnode->RollbackTxResponseWindow(nWindowRequest);
-                                        }
-                                        catch(...)
-                                        {
-                                            pnode->RollbackTxResponseWindow(nWindowRequest);
-                                            throw;
-                                        }
+                                        pnode->RequestBlockWithTransactions(block.hashMissing);
                                     }
                                     catch(const std::exception& e)
                                     {
@@ -3182,29 +3170,7 @@ namespace LLP
                                             TAO::Ledger::ChainState::hashBestChain.load();
                                         const uint1024_t hashStop =
                                             hashBestChain != 0 ? hashBestChain : hashBlock;
-                                        const uint64_t nWindowRequest = !config::fClient.load()
-                                            ? OpenTxResponseWindow(TxResponseKind::LIST, hashTarget, hashStop)
-                                            : 0;
-                                        try
-                                        {
-                                        if(!PushMessage(ACTION::LIST,
-                                            config::fClient.load() ? uint8_t(SPECIFIER::CLIENT) : uint8_t(SPECIFIER::TRANSACTIONS),
-                                            uint8_t(TYPES::BLOCK),
-                                            uint8_t(TYPES::LOCATOR),
-                                            TAO::Ledger::Locator(hashTarget),
-                                            uint1024_t(hashStop)
-                                        ))
-                                        {
-                                            if(nWindowRequest != 0)
-                                                RollbackTxResponseWindow(nWindowRequest);
-                                        }
-                                        }
-                                        catch(...)
-                                        {
-                                            if(nWindowRequest != 0)
-                                                RollbackTxResponseWindow(nWindowRequest);
-                                            throw;
-                                        }
+                                        RequestBlockBranch(hashTarget, hashStop);
                                     }
 
                                     break;
@@ -3251,21 +3217,7 @@ namespace LLP
                                     {
                                         try
                                         {
-                                            const uint64_t nWindowRequest =
-                                                pRandomNode->OpenTxResponseWindow(TxResponseKind::GET, hashBlock);
-                                            try
-                                            {
-                                            if(!pRandomNode->PushMessage(ACTION::GET,
-                                                uint8_t(SPECIFIER::TRANSACTIONS),
-                                                uint8_t(TYPES::BLOCK),
-                                                hashBlock))
-                                                    pRandomNode->RollbackTxResponseWindow(nWindowRequest);
-                                            }
-                                            catch(...)
-                                            {
-                                                pRandomNode->RollbackTxResponseWindow(nWindowRequest);
-                                                throw;
-                                            }
+                                            pRandomNode->RequestBlockWithTransactions(hashBlock);
                                         }
                                         catch(const std::exception& e)
                                         {
@@ -3548,48 +3500,42 @@ namespace LLP
             /* Handle incoming transaction. */
             case TYPES::TRANSACTION:
             {
-                /* Without a subscription or block response window, only the
-                 * exact reply to a pending standalone Tritium GET is allowed. */
-                bool fAuthorized = (nSubscriptions & SUBSCRIPTION::TRANSACTION) != 0;
-                bool fAuthorizedByBlock = false;
-                if(!fAuthorized)
+                const bool fSubscribed = (nSubscriptions & SUBSCRIPTION::TRANSACTION) != 0;
+                const auto useBlockWindow = [&](const uint64_t nNow)
                 {
-                    bool fPendingRequest = false;
-                    {
-                        LOCK(m_txRespWindowMutex);
-                        if(m_txRespWindow.IsActive())
-                        {
-                            const uint64_t nNow = runtime::timestamp();
-                            TxResponseCloseReason eReason;
-                            fAuthorizedByBlock = CheckAndUseTxResponseWindow(m_txRespWindow, nNow, &eReason);
-                            fAuthorized = fAuthorizedByBlock;
-                            if(!fAuthorized)
-                            {
-                                /* Window was active but is now closed due to expiry or budget. */
-                                debug::log(2, NODE, "tx-response-window closed: ",
-                                    (eReason == TxResponseCloseReason::EXPIRED ? "expired" : "budget exhausted"),
-                                    " tx_count=", m_txRespWindow.nTxCount,
-                                    " session=", nCurrentSession);
-                            }
-                        }
-                        if(!fAuthorized && !m_pendingTxRequests.empty())
-                        {
-                            const auto now = std::chrono::steady_clock::now();
-                            fPendingRequest = std::any_of(m_pendingTxRequests.begin(), m_pendingTxRequests.end(),
-                                [now](const auto& request) { return request.second > now; });
-                        }
-                    }
+                    if(!m_txRespWindow.IsActive())
+                        return false;
+                    TxResponseCloseReason eReason;
+                    if(CheckAndUseTxResponseWindow(m_txRespWindow, nNow, &eReason))
+                        return true;
+                    debug::log(2, NODE, "tx-response-window closed: ",
+                        (eReason == TxResponseCloseReason::EXPIRED ? "expired" : "budget exhausted"),
+                        " tx_count=", m_txRespWindow.nTxCount, " session=", nCurrentSession);
+                    return false;
+                };
 
-                    if(!fAuthorized && !fPendingRequest)
-                        return debug::drop(NODE, "TYPES::TRANSACTION: unsolicited data");
-                }
-
-                /* Get the specifier. */
                 uint8_t nSpecifier = 0;
                 ssPacket >> nSpecifier;
 
-                if(!fAuthorized && nSpecifier != SPECIFIER::TRITIUM)
-                    return debug::drop(NODE, "TYPES::TRANSACTION: unsolicited data");
+                if(!fSubscribed)
+                {
+                    LOCK(m_txRespWindowMutex);
+                    const auto nNow = runtime::timestamp();
+                    if(nSpecifier != SPECIFIER::TRITIUM)
+                    {
+                        if(!useBlockWindow(nNow))
+                            return debug::drop(NODE, "TYPES::TRANSACTION: unsolicited data");
+                    }
+                    else if(!m_txRespWindow.IsActive()
+                        || m_txRespWindow.IsExpired(nNow) || m_txRespWindow.IsBudgetExhausted())
+                    {
+                        useBlockWindow(nNow);
+                        const auto now = std::chrono::steady_clock::now();
+                        if(std::none_of(m_pendingTxRequests.begin(), m_pendingTxRequests.end(),
+                            [now](const auto& request) { return request.second.deadline > now; }))
+                            return debug::drop(NODE, "TYPES::TRANSACTION: unsolicited data");
+                    }
+                }
 
                 /* Switch based on type. */
                 switch(nSpecifier)
@@ -3650,20 +3596,32 @@ namespace LLP
                         /* Cache our txid. */
                         const uint512_t hashTx = tx.GetHash();
 
-                        /* A block response and a standalone GET can both return this tx. */
-                        if(!fAuthorizedByBlock)
                         {
                             LOCK(m_txRespWindowMutex);
                             const auto request = m_pendingTxRequests.find(hashTx);
-                            if(request != m_pendingTxRequests.end())
-                            {
-                                fAuthorized = fAuthorized || request->second > std::chrono::steady_clock::now();
-                                m_pendingTxRequests.erase(request);
-                            }
-                        }
+                            const bool fPending = request != m_pendingTxRequests.end()
+                                && request->second.deadline > std::chrono::steady_clock::now();
 
-                        if(!fAuthorized)
-                            return debug::drop(NODE, "TYPES::TRANSACTION: unsolicited data");
+                            const auto nNow = runtime::timestamp();
+                            if(fPending)
+                            {
+                                /* A matching body still needs a valid signature during sync. */
+                                if(!tx.VerifySignature())
+                                    return debug::drop(NODE, "TYPES::TRANSACTION: invalid requested transaction signature");
+
+                                /* If the current window already existed at send time, its
+                                 * inline reply comes before the standalone reply. */
+                                const bool fBlockFirst = request->second.nBlockRequestId == m_txRespWindow.nRequestId
+                                    && (fSubscribed
+                                        ? m_txRespWindow.IsActive() && !m_txRespWindow.IsExpired(nNow)
+                                            && !m_txRespWindow.IsBudgetExhausted()
+                                        : useBlockWindow(nNow));
+                                if(!fBlockFirst)
+                                    m_pendingTxRequests.erase(request);
+                            }
+                            else if(!fSubscribed && !useBlockWindow(nNow))
+                                return debug::drop(NODE, "TYPES::TRANSACTION: unsolicited data");
+                        }
 
                         /* Only process if transaction is not on disk. */
                         if(!LLD::Ledger->HasTx(hashTx, TAO::Ledger::FLAGS::MEMPOOL))
@@ -4635,7 +4593,7 @@ namespace LLP
          * before the request is registered. */
         LOCK(m_txRespWindowMutex);
         const auto now = std::chrono::steady_clock::now();
-        std::erase_if(m_pendingTxRequests, [now](const auto& request) { return request.second <= now; });
+        std::erase_if(m_pendingTxRequests, [now](const auto& request) { return request.second.deadline <= now; });
 
         if(m_pendingTxRequests.count(hashTx))
             return TxRequestResult::PENDING;
@@ -4652,17 +4610,41 @@ namespace LLP
             return TxRequestResult::DEFERRED;
         }
 
-        m_pendingTxRequests.emplace(hashTx, std::chrono::steady_clock::now()
-            + std::chrono::seconds(TX_RESPONSE_WINDOW_GET_TTL_SECONDS));
+        m_pendingTxRequests.emplace(hashTx, PendingTxRequest{std::chrono::steady_clock::now()
+            + std::chrono::seconds(TX_RESPONSE_WINDOW_GET_TTL_SECONDS), m_txRespWindow.nRequestId});
         return TxRequestResult::QUEUED;
     }
 
 
-    /* Open a bounded SPECIFIER::TRANSACTIONS response window on this peer. */
-    uint64_t TritiumNode::OpenTxResponseWindow(const TxResponseKind eKind,
-                                               const uint1024_t& hashTarget,
-                                               const uint1024_t& hashStop)
+    bool TritiumNode::RequestBlockWithTransactions(const uint1024_t& hashBlock)
     {
+        DataStream request(SER_NETWORK, MIN_PROTO_VERSION);
+        request << uint8_t(SPECIFIER::TRANSACTIONS) << uint8_t(TYPES::BLOCK) << hashBlock;
+        return QueueBlockResponseRequest(NewMessage(ACTION::GET, request), TxResponseKind::GET, hashBlock);
+    }
+
+
+    bool TritiumNode::RequestBlockBranch(const uint1024_t& hashLocator, const uint1024_t& hashStop)
+    {
+        const bool fClient = config::fClient.load();
+        DataStream request(SER_NETWORK, MIN_PROTO_VERSION);
+        request << uint8_t(fClient ? SPECIFIER::CLIENT : SPECIFIER::TRANSACTIONS)
+                << uint8_t(TYPES::BLOCK) << uint8_t(TYPES::LOCATOR)
+                << TAO::Ledger::Locator(hashLocator) << hashStop;
+        const auto packet = NewMessage(ACTION::LIST, request);
+        return fClient ? WritePacket(packet)
+            : QueueBlockResponseRequest(packet, TxResponseKind::LIST, hashLocator, hashStop);
+    }
+
+
+    bool TritiumNode::QueueBlockResponseRequest(const MessagePacket& request, const TxResponseKind eKind,
+                                               const uint1024_t& hashTarget, const uint1024_t& hashStop)
+    {
+        /* Commit the window in the same order as standalone GETs are queued. */
+        LOCK(m_txRespWindowMutex);
+        if(!WritePacket(request))
+            return debug::error(NODE, "could not queue block request with transactions");
+
         const uint64_t nNow   = runtime::timestamp();
         const uint64_t nTTL   = (eKind == TxResponseKind::LIST)
             ? TX_RESPONSE_WINDOW_LIST_TTL_SECONDS
@@ -4671,10 +4653,7 @@ namespace LLP
             ? TX_RESPONSE_WINDOW_LIST_MAX_TX
             : TX_RESPONSE_WINDOW_GET_MAX_TX;
 
-        uint64_t nRequestId = 0;
-        { LOCK(m_txRespWindowMutex);
-            nRequestId = m_txRespWindow.Open(eKind, nNow, nTTL, nMaxTx, hashTarget, hashStop);
-        }
+        const auto nRequestId = m_txRespWindow.Open(eKind, nNow, nTTL, nMaxTx, hashTarget, hashStop);
 
         debug::log(2, NODE, "tx-response-window opened: kind=",
             (eKind == TxResponseKind::LIST ? "LIST" : "GET"),
@@ -4683,21 +4662,7 @@ namespace LLP
             " target=", hashTarget.SubString(),
             " stop=", hashStop.SubString(),
             " session=", nCurrentSession);
-        return nRequestId;
-    }
-
-
-    void TritiumNode::RollbackTxResponseWindow(const uint64_t nRequestId)
-    {
-        { LOCK(m_txRespWindowMutex);
-            if(!LLP::RollbackTxResponseWindow(m_txRespWindow, nRequestId))
-                return;
-
-            debug::log(2, NODE, "tx-response-window closed: request queue failed",
-                " request=", nRequestId,
-                " tx_count=", m_txRespWindow.nTxCount,
-                " session=", nCurrentSession);
-        }
+        return true;
     }
 
 

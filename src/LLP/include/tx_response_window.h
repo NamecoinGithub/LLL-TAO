@@ -163,20 +163,6 @@ namespace LLP
             && window.hashTarget == hashBlock;
     }
 
-    /** Roll back a just-opened window only if no newer request superseded it. **/
-    inline bool RollbackTxResponseWindow(TxResponseWindow& window,
-                                         const uint64_t nRequestId) noexcept
-    {
-        if(window.IsActive() && window.nRequestId == nRequestId)
-        {
-            window.Close();
-            return true;
-        }
-
-        return false;
-    }
-
-
     /** CheckAndUseTxResponseWindow
      *
      *  Check whether an incoming raw TYPES::TRANSACTION is authorised by an

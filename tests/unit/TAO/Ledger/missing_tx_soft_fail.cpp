@@ -5355,6 +5355,8 @@ TEST_CASE("Failed orphan predecessor requests are retried when a peer has capaci
     Transaction predecessor;
     predecessor.hashGenesis = Credentials::Genesis("orphan-retry-predecessor");
     predecessor.nTimestamp = runtime::unifiedtimestamp();
+    predecessor.nKeyType = SIGNATURE::BRAINPOOL;
+    REQUIRE(predecessor.Sign(LLC::GetRand512()));
     const uint512_t hashPrev = predecessor.GetHash();
 
     Transaction orphan;
@@ -5406,6 +5408,8 @@ TEST_CASE("Failed orphan predecessor requests are retried when a peer has capaci
     Transaction other;
     other.hashGenesis = Credentials::Genesis("orphan-retry-other");
     other.nTimestamp = runtime::unifiedtimestamp();
+    other.nKeyType = SIGNATURE::BRAINPOOL;
+    REQUIRE(other.Sign(LLC::GetRand512()));
     const uint512_t hashOther = other.GetHash();
     Cleanup cleanup{requester, responder, fds, hashPrev, hashOther};
     REQUIRE(socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0);
@@ -5512,13 +5516,18 @@ TEST_CASE("Standalone predecessor GETs work before transaction subscription",
     TAO::Ledger::Transaction predecessor;
     predecessor.hashGenesis = uint256_t(0x73205);
     predecessor.nTimestamp = runtime::unifiedtimestamp();
+    predecessor.nKeyType = TAO::Ledger::SIGNATURE::BRAINPOOL;
+    REQUIRE_FALSE(predecessor.VerifySignature());
+    REQUIRE(predecessor.Sign(LLC::GetRand512()));
+    REQUIRE(predecessor.VerifySignature());
     const uint512_t hash = predecessor.GetHash();
     REQUIRE(LLD::Ledger->WriteTx(hash, predecessor));
 
     int fds[2] = {-1, -1};
     const auto requesterPeer = std::make_shared<Node>();
     Node& requester = *requesterPeer;
-    Node responder;
+    const auto responderPeer = std::make_shared<Node>();
+    Node& responder = *responderPeer;
     struct Cleanup
     {
         Node& requester;
@@ -5528,6 +5537,7 @@ TEST_CASE("Standalone predecessor GETs work before transaction subscription",
         ~Cleanup()
         {
             requester.fCONNECTED.store(false);
+            responder.fCONNECTED.store(false);
             requester.fd = responder.fd = -1;
             for(int fd : fds)
                 if(fd >= 0)
@@ -5604,7 +5614,18 @@ TEST_CASE("Standalone predecessor GETs work before transaction subscription",
         REQUIRE(requester.RequestTritiumTransaction(uint512_t(64)) == Node::TxRequestResult::QUEUED);
     }
 
-    SECTION("Block data does not consume an overlapping standalone GET")
+    SECTION("A failed block GET does not authorize inline transactions")
+    {
+        requester.fd = -1;
+        const bool sent = requester.RequestBlockWithTransactions(uint1024_t(0x73206));
+        requester.fd = fds[0];
+        REQUIRE_FALSE(sent);
+        REQUIRE(responder.PushMessage(Node::TYPES::TRANSACTION, uint8_t(Node::SPECIFIER::TRITIUM), predecessor));
+        readPacket(responder, requester, Node::TYPES::TRANSACTION);
+        REQUIRE_FALSE(requester.ProcessPacket());
+    }
+
+    SECTION("Overlapping block and standalone replies follow GET order")
     {
         TAO::Ledger::TritiumBlock block;
         block.nVersion = 7;
@@ -5621,10 +5642,12 @@ TEST_CASE("Standalone predecessor GETs work before transaction subscription",
         } blockCleanup{hashBlock};
         REQUIRE(LLD::Ledger->WriteBlock(hashBlock, TAO::Ledger::BlockState(block)));
 
-        requester.OpenTxResponseWindow(LLP::TxResponseKind::GET, hashBlock);
-        REQUIRE(requester.PushMessage(Node::ACTION::GET, uint8_t(Node::SPECIFIER::TRANSACTIONS),
-            uint8_t(Node::TYPES::BLOCK), hashBlock));
+        const bool blockFirst = GENERATE(true, false);
+        if(blockFirst)
+            REQUIRE(requester.RequestBlockWithTransactions(hashBlock));
         REQUIRE(requester.RequestTritiumTransaction(hash) == Node::TxRequestResult::QUEUED);
+        if(!blockFirst)
+            REQUIRE(requester.RequestBlockWithTransactions(hashBlock));
 
         readPacket(requester, responder, Node::ACTION::GET);
         REQUIRE(responder.ProcessPacket());
@@ -5633,10 +5656,20 @@ TEST_CASE("Standalone predecessor GETs work before transaction subscription",
 
         readPacket(responder, requester, Node::TYPES::TRANSACTION);
         REQUIRE(requester.ProcessPacket());
-        readPacket(responder, requester, Node::TYPES::BLOCK);
-        REQUIRE(requester.ProcessPacket());
+        if(blockFirst)
+        {
+            readPacket(responder, requester, Node::TYPES::BLOCK);
+            REQUIRE(requester.ProcessPacket());
+        }
         readPacket(responder, requester, Node::TYPES::TRANSACTION);
         REQUIRE(requester.ProcessPacket());
+        const auto txReply = requester.INCOMING;
+        if(!blockFirst)
+        {
+            readPacket(responder, requester, Node::TYPES::BLOCK);
+            REQUIRE(requester.ProcessPacket());
+        }
+        requester.INCOMING = txReply;
         REQUIRE_FALSE(requester.ProcessPacket());
     }
 
@@ -5689,6 +5722,71 @@ TEST_CASE("Standalone predecessor GETs work before transaction subscription",
         REQUIRE(requester.PACKETS.load() == sent);
         REQUIRE(pool.Get(conflict.GetHash(), found, conflicted));
         REQUIRE(conflicted);
+    }
+
+    SECTION("The next sweep gives a predecessor beyond the peer limit the first slot")
+    {
+        using namespace TAO::Ledger;
+        using namespace TAO::Operation;
+        using namespace TAO::Register;
+
+        Mempool pool;
+        struct DiskCleanup
+        {
+            std::map<uint256_t, uint512_t> predecessors;
+            ~DiskCleanup()
+            {
+                for(const auto& [genesis, parent] : predecessors)
+                {
+                    LLD::Ledger->EraseLast(genesis);
+                    LLD::Ledger->EraseTx(parent);
+                }
+            }
+        } disk;
+        for(uint32_t n = 1; n <= 65; ++n)
+        {
+            Transaction conflict;
+            conflict.hashGenesis = uint256_t(0x73300 + n);
+            conflict.hashGenesis.SetType(GENESIS::UserType());
+            conflict.nSequence = 1;
+            Transaction ancestor = predecessor;
+            ancestor.hashGenesis = conflict.hashGenesis;
+            conflict.hashPrevTx = ancestor.GetHash();
+            conflict.nTimestamp = runtime::unifiedtimestamp();
+            conflict.nKeyType = SIGNATURE::BRAINPOOL;
+            conflict.nNextType = SIGNATURE::BRAINPOOL;
+            conflict.NextHash(LLC::GetRand512());
+            const Address address(Address::OBJECT);
+            Object object;
+            object << std::string("value") << uint8_t(TYPES::MUTABLE) << uint8_t(TYPES::UINT8_T) << uint8_t(1);
+            conflict[0] << uint8_t(OP::CREATE) << address << uint8_t(REGISTER::OBJECT) << object.GetState();
+            REQUIRE(conflict.Build());
+            REQUIRE(conflict.Sign(LLC::GetRand512()));
+            disk.predecessors.emplace(conflict.hashGenesis, conflict.hashPrevTx);
+            REQUIRE(LLD::Ledger->WriteTx(conflict.hashPrevTx, ancestor));
+            REQUIRE(LLD::Ledger->WriteLast(conflict.hashGenesis, uint512_t(0x73500)));
+            REQUIRE_FALSE(pool.Accept(conflict));
+            bool conflicted = false;
+            Transaction found;
+            REQUIRE(pool.Get(conflict.GetHash(), found, conflicted));
+            REQUIRE(conflicted);
+        }
+
+        requester.fCONNECTED.store(true);
+        responder.fCONNECTED.store(true);
+        const auto sent = requester.PACKETS.load();
+        pool.Check(requesterPeer);
+        REQUIRE(requester.PACKETS.load() == sent + 64);
+
+        // A fresh peer provides capacity again without waiting for the first queue's TTL.
+        pool.Check(responderPeer);
+        readPacket(responder, requester, Node::ACTION::GET);
+        DataStream get(requester.INCOMING.DATA, SER_NETWORK, LLP::PROTOCOL_VERSION);
+        uint8_t type = 0;
+        uint512_t firstRequested = 0;
+        get >> type >> firstRequested;
+        REQUIRE(type == Node::TYPES::TRANSACTION);
+        REQUIRE(firstRequested == disk.predecessors.rbegin()->second);
     }
 }
 

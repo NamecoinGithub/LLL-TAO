@@ -149,11 +149,11 @@ flowchart TD
 
 `ProcessOrphans` runs **before `Accept` returns**. Any code that treats "just accepted" as a single transaction is wrong if a dependent was waiting.
 
-When `Accept()` or `Check()` asks a Tritium peer for a missing sigchain predecessor, the peer can return a standalone transaction before normal transaction subscriptions are enabled. Recovery tracks up to 64 outstanding hashes per connection, for up to 30 seconds each. A matching reply consumes the request unless a block response window authorized it; then the standalone request remains available for its own reply. Standalone requests do not open a block response window, enable a subscription, or skip mempool validation.
+When `Accept()` or `Check()` asks a Tritium peer for a missing sigchain predecessor, the peer can return a standalone transaction before normal transaction subscriptions are enabled. Recovery tracks up to 64 outstanding hashes per connection, for up to 30 seconds each. A transaction matching a pending GET must have a valid signature even during sync. If the same transaction is returned by overlapping block and standalone requests, the request queued first takes precedence. Standalone requests do not open a block response window, enable a subscription, or skip mempool validation.
 
 If an orphan's predecessor GET cannot be queued, the orphan retains it for retry on a connected peer's next ping, including during synchronization. Each ping queues at most 64 retries; removing the orphan cancels its unsent retry.
 
-For a conflict with an unknown ancestor, `Check()` spends retry budget only when it queues a new predecessor GET. Failed or already pending requests leave the conflict eligible for a later sweep.
+For a conflict with an unknown ancestor, `Check()` spends retry budget only when it queues a new predecessor GET. Failed or already pending requests leave the conflict eligible for a later sweep. Each sweep starts after the last genesis whose GET was queued so a full peer queue does not starve later conflicts.
 
 ---
 

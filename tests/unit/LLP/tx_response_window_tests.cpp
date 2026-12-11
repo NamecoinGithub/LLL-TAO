@@ -291,7 +291,7 @@ TEST_CASE("TxResponseWindow LIST constants are larger than GET constants",
 }
 
 
-TEST_CASE("TxResponseWindow request opening and rollback preserve newer request",
+TEST_CASE("TxResponseWindow assigns a new ID and resets the budget when replaced",
     "[llp][tx_response_window]")
 {
     TxResponseWindow window;
@@ -304,7 +304,7 @@ TEST_CASE("TxResponseWindow request opening and rollback preserve newer request"
     REQUIRE(CheckAndUseTxResponseWindow(window, 502));
     REQUIRE(window.nTxCount == 2);
 
-    /* A second request deliberately supersedes the first before it is queued. */
+    /* A second request supersedes the first. */
     const uint1024_t hashTarget = 222;
     const uint1024_t hashStop = 333;
     const uint64_t nSecondRequest = window.Open(TxResponseKind::LIST, 600,
@@ -318,13 +318,6 @@ TEST_CASE("TxResponseWindow request opening and rollback preserve newer request"
     REQUIRE(window.hashTarget == hashTarget);
     REQUIRE(window.hashStop == hashStop);
 
-    /* A failed send for the superseded request cannot roll back the newer one. */
-    REQUIRE_FALSE(RollbackTxResponseWindow(window, nFirstRequest));
-    REQUIRE(window.IsActive());
+    REQUIRE(nSecondRequest > nFirstRequest);
     REQUIRE(window.nRequestId == nSecondRequest);
-
-    /* A failed send for the active request rolls it back. */
-    REQUIRE(RollbackTxResponseWindow(window, nSecondRequest));
-    REQUIRE_FALSE(window.IsActive());
-    REQUIRE(window.nTxCount == 0);
 }

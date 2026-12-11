@@ -530,13 +530,22 @@ namespace LLP
          *  messages when they are expected as part of a locally-initiated
          *  SPECIFIER::TRANSACTIONS block response from this peer.
          *
-         *  Protected by m_txRespWindowMutex because OpenTxResponseWindow() may be
+         *  Protected by m_txRespWindowMutex because QueueBlockResponseRequest() may be
          *  called from another peer connection's DataThread (e.g. when the active
          *  sync peer fires off a GET to a randomly-selected helper peer). **/
         TxResponseWindow m_txRespWindow;
 
-        /** Standalone Tritium transaction GETs, keyed by hash with a monotonic deadline. **/
-        std::map<uint512_t, std::chrono::steady_clock::time_point> m_pendingTxRequests;
+        struct PendingTxRequest
+        {
+            std::chrono::steady_clock::time_point deadline;
+            uint64_t nBlockRequestId;
+        };
+
+        /** Standalone Tritium transaction GETs keyed by hash. **/
+        std::map<uint512_t, PendingTxRequest> m_pendingTxRequests;
+
+        bool QueueBlockResponseRequest(const MessagePacket& request, TxResponseKind kind,
+                                       const uint1024_t& hashTarget, const uint1024_t& hashStop = 0);
 
         /** Protects block response windows and standalone requests across DataThreads. **/
         std::mutex m_txRespWindowMutex;
@@ -844,29 +853,11 @@ namespace LLP
         void PushBlock(const uint8_t nSpecifier, const TAO::Ledger::BlockState& rBlock);
 
 
-        /** OpenTxResponseWindow
-         *
-         *  Open a bounded per-peer response window that authorises incoming raw
-         *  TYPES::TRANSACTION messages expected as part of a SPECIFIER::TRANSACTIONS
-         *  block response.  Called immediately before queueing the corresponding
-         *  ACTION::GET or ACTION::LIST request to this peer.
-         *
-         *  Any previously active window on this peer is replaced.
-         *
-         *  Thread-safe: may be called from another connection's DataThread (for
-         *  example when a random helper peer is selected to serve a missing-tx
-         *  re-request).
-         *
-         *  @param[in] eKind       GET (single-block recovery) or LIST (branch recovery).
-         *  @param[in] hashTarget  GET block hash or LIST locator target.
-         *  @param[in] hashStop    LIST stop hash (zero for GET).
-         *
-         **/
-        uint64_t OpenTxResponseWindow(TxResponseKind eKind, const uint1024_t& hashTarget,
-                                      const uint1024_t& hashStop = 0);
+        /** Queue a block GET with inline transactions and track its response. **/
+        bool RequestBlockWithTransactions(const uint1024_t& hashBlock);
 
-        /** Roll back an unqueueable request without cancelling a newer request. **/
-        void RollbackTxResponseWindow(uint64_t nRequestId);
+        /** Queue a recovery LIST and track inline transaction responses in full-node mode. **/
+        bool RequestBlockBranch(const uint1024_t& hashLocator, const uint1024_t& hashStop);
 
         /** Close a GET window only when its requested block was received. **/
         void CloseTxResponseWindowForBlock(const uint1024_t& hashBlock);

@@ -1442,9 +1442,15 @@ namespace TAO
                 mapConflicted[hashGenesis].push_back(tx.second);
             }
 
-            /* Loop transctions map by genesis. */
-            for(auto& rTransaction : mapConflicted)
+            /* Resume after the last queued GET so the same ancestors cannot
+             * take every slot when a peer's request window expires. */
+            auto itConflicted = mapConflicted.upper_bound(hashLastUnknownAncestorRequest);
+            for(size_t nRemaining = mapConflicted.size(); nRemaining != 0; --nRemaining)
             {
+                if(itConflicted == mapConflicted.end())
+                    itConflicted = mapConflicted.begin();
+                auto& rTransaction = *itConflicted++;
+
                 /* Get reference of the vector. */
                 std::vector<TAO::Ledger::Transaction>& vtx = rTransaction.second;
 
@@ -1594,6 +1600,8 @@ namespace TAO
                         if(!peer || !peer->Connected() || peer->RequestTritiumTransaction(tInfo.hashPrevTx)
                             != LLP::TritiumNode::TxRequestResult::QUEUED)
                             continue;
+
+                        hashLastUnknownAncestorRequest = hashGenesis;
 
                         /* Bound and increment the retry counter for this genesis. */
                         if(mapUnknownAncestorRetries.size() >= MAX_CONFLICTS_MAP_ENTRIES)

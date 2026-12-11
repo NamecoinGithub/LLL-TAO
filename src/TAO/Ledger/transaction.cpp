@@ -535,46 +535,33 @@ namespace TAO
                 }
             }
 
-            /* Verify the block signature (if not synchronizing) */
-            if(!TAO::Ledger::ChainState::Synchronizing())
+            return ChainState::Synchronizing() || VerifySignature();
+        }
+
+        bool Transaction::VerifySignature() const
+        {
+            if(vchPubKey.empty() || vchSig.empty())
+                return debug::error(FUNCTION, "missing transaction public key or signature");
+
+            switch(nKeyType)
             {
-                /* Switch based on signature type. */
-                switch(nKeyType)
+                case SIGNATURE::FALCON:
                 {
-                    /* Support for the FALCON signature scheeme. */
-                    case SIGNATURE::FALCON:
-                    {
-                        /* Create the FL Key object. */
-                        LLC::FLKey key;
-
-                        /* Set the public key and verify. */
-                        key.SetPubKey(vchPubKey);
-                        if(!key.Verify(GetHash().GetBytes(), vchSig))
-                            return debug::error(FUNCTION, "invalid transaction signature");
-
-                        break;
-                    }
-
-                    /* Support for the BRAINPOOL signature scheme. */
-                    case SIGNATURE::BRAINPOOL:
-                    {
-                        /* Create EC Key object. */
-                        LLC::ECKey key = LLC::ECKey(LLC::BRAINPOOL_P512_T1, 64);
-
-                        /* Set the public key and verify. */
-                        key.SetPubKey(vchPubKey);
-                        if(!key.Verify(GetHash().GetBytes(), vchSig))
-                            return debug::error(FUNCTION, "invalid transaction signature");
-
-                        break;
-                    }
-
-                    default:
-                        return debug::error(FUNCTION, "unknown signature type");
+                    LLC::FLKey key;
+                    return (key.SetPubKey(vchPubKey) && key.Verify(GetHash().GetBytes(), vchSig))
+                        || debug::error(FUNCTION, "invalid transaction signature");
                 }
-            }
 
-            return true;
+                case SIGNATURE::BRAINPOOL:
+                {
+                    LLC::ECKey key(LLC::BRAINPOOL_P512_T1, 64);
+                    return (key.SetPubKey(vchPubKey) && key.Verify(GetHash().GetBytes(), vchSig))
+                        || debug::error(FUNCTION, "invalid transaction signature");
+                }
+
+                default:
+                    return debug::error(FUNCTION, "unknown signature type");
+            }
         }
 
 
