@@ -2,7 +2,7 @@
 
 **Status: STABLE ✅**  
 **Merged:** 2026-03-13  
-**Related PRs:** [#370](#370-related), [#372](#372-related), [#373](#373-related), [#374](#374-related)
+**Related PRs:** [#370](https://github.com/NamecoinGithub/LLL-TAO/pull/370), [#372](https://github.com/NamecoinGithub/LLL-TAO/pull/372), [#373](https://github.com/NamecoinGithub/LLL-TAO/pull/373), [#374](https://github.com/NamecoinGithub/LLL-TAO/pull/374)
 
 ---
 
@@ -97,6 +97,6 @@ DEGRADED.
 
 ## See Also
 
-- [Technical Error Report & Protocol Flow Diagrams](../../current/mining/degraded-mode-recovery.md)
+- [Technical Error Report & Protocol Flow Diagrams](../degraded-mode-recovery.md)
 - [Stateless Mining Protocol](../../current/mining/stateless-protocol.md)
 - [Session Recovery Architecture](../../current/node/session-container-architecture.md)

@@ -4,7 +4,7 @@ Nexus is a high performance Application Framework that provides a Peer to Peer e
 
 ## Branching
 
-We use a very strict branching logic for our development. The branch 'merging' is the main development branch, which contains the most up-to-date code. The branch 'master' is the stable branch, that contains releases. If you are compiling from source, ensure you use the 'master' branch or pull from a release tag. The branch 'staging' is for pre-releases, so if you would like to test out new features before full release, but want to ensure they are mostly stable, use 'staging'.
+`NODE5` is this fork's default branch. The documentation describes that branch unless a guide says otherwise. For reproducible builds, use the source tag corresponding to the [release](https://github.com/NamecoinGithub/LLL-TAO/releases) you intend to run.
 
 ## Building
 
@@ -13,8 +13,8 @@ Use the build guides under [`docs/build/`](docs/build/):
 - [Linux](docs/build/build-linux.md)
 - [Raspberry Pi](docs/build/build-linux-rpi.md)
 - [Windows](docs/build/build-win.md)
-- [OSX](docs/build/build-osx.md)
-- [iPhone OS / Android OS](docs/build/build-mobile.md)
+- [macOS](docs/build/build-osx.md)
+- [iOS / Android (legacy build targets)](docs/build/build-mobile.md)
 - [RISC-V](docs/build/riscv-build-guide.md)
 - [Build Options](docs/build/build-params-reference.md)
 
@@ -26,89 +26,50 @@ sudo bash contrib/devtools/install-build-deps.sh
 
 ## Mining
 
-Nexus supports both private solo mining and decentralized public mining pools using the enhanced Falcon Handshake protocol.
-
-### Falcon Handshake & Stateless Mining
-
-The LLL-TAO node implements a secure, post-quantum Falcon handshake for miner authentication with the following features:
-
-#### Security Features
-- **Post-Quantum Signatures**: Utilizes Falcon-512/1024 signature schemes for quantum-resistant authentication
-- **Legacy ChaCha20 wrapping**: Uses a genesis-derived key; it does not provide a confidential transport.
-- **Session Key Generation**: Dynamic session keys tied to Tritium GenesisHash ownership
-- **Replay Protection**: Timestamp-based validation prevents replay attacks
-
-#### Node Cache & DDOS Protection
-- **Cache Limit**: Hardcoded 500 entry maximum for DDOS protection
-- **Keep-Alive Ping**: Miners must ping every 24 hours (or more frequently)
-- **Purge Routine**: Inactive miners removed after 7 days (remote) or 30 days (localhost)
-- **Localhost Exception**: Extended cache persistence for local solo miners
-
-#### Mining Modes
-
-**Private Solo Mining (Localhost)**
-- Simplified validation with extended cache timeout
-- ChaCha20 encryption optional (plaintext allowed)
-- Direct reward payout to configured Tritium account
-
-**Remote Mining**
-- Use a trusted VPN or authenticated encrypted tunnel and restrict miner access.
-- Native mining TLS is experimental and not ready for deployment. Noise is an
-  opt-in Linux pilot requiring matching node and miner builds.
-- Falcon authentication and rewards tied to the Tritium GenesisHash remain
-  separate from transport security.
-
-#### Quick Start: Node Pool Server `nexus.conf`
-
-The minimum required settings to run a Nexus node as a mining pool server (`~/.Nexus/nexus.conf`):
+Run a synchronized full node with an unlocked mining session. In the node's
+[`nexus.conf`](docs/reference/nexus.conf.md), enable the mining listeners:
 
 ```conf
-# --- Autologin (required for unattended node operation) ---
-autologin=1
-username=YOUR_USERNAME
-password=YOUR_PASSWORD
-pin=YOUR_PIN
-
-# --- API Authentication ---
-apiuser=YOUR_API_USERNAME
-apipassword=YOUR_STRONG_API_PASSWORD
-
-# --- Servers ---
-server=1
-
-# --- Enable Mining (starts BOTH servers simultaneously) ---
 mining=1
-miningport=9323          # Stateless mining server  (PORT 9323)
-legacyminingport=8323    # Legacy mining server     (PORT 8323, auto-starts)
 
 # --- Network ---
 listen=1
 maxconnections=99
-llpallowip=127.0.0.1    # Localhost testing
-#llpallowip=0.0.0.0     # Public internet pool
+llpallowip=127.0.0.1:9323  # Local stateless lane
+llpallowip=127.0.0.1:8323  # Local legacy lane
+
+# Historical VPN configuration, retained for reference:
+#llpallowip=0.0.0.0:9323
+#llpallowip=0.0.0.0:8323
 
 # --- Post-Quantum Authentication ---
 falcon=1
 ```
 
-> **Localhost Testing:** Use `llpallowip=127.0.0.1` — miners on the same machine connect to `127.0.0.1:9323`  
-> **Remote miners:** Use a trusted tunnel and restrict access to known miner addresses.
-> **Security:** `chmod 600 ~/.Nexus/nexus.conf` to protect your credentials
+By default, the stateless lane listens on `9323` (16-bit framing) and the
+legacy lane on `8323` (8-bit framing), on both mainnet and testnet. Set
+`legacyminingport=0` if you do not need the legacy lane. Loopback miners
+need no `llpallowip` entry. Choose the matching lane in the
+[NexusMiner configuration](https://github.com/NamecoinGithub/NexusMiner/tree/MINER/configs).
 
-The node runs **two mining servers simultaneously**:
-| Server | Port | Protocol | Miners |
-|--------|------|----------|--------|
-| Stateless | `9323` | 16-bit framing (Phase 2) | NexusMiner (stateless config) |
-| Legacy | `8323` | 8-bit framing (Phase 1) | Backward-compatible miners |
+The historical `0.0.0.0` VPN entries are shown as comments, not as a tested
+allow-all configuration: this branch's filter compares the connecting IPv4
+address, and `0.0.0.0` does not match arbitrary VPN peers. Use the actual
+VPN source address and destination port, as explained in the
+[VPN access reference](docs/reference/nexus.conf.md#llpallowip). VPN behavior
+still needs end-to-end testing. `falcon=1` is retained for transition
+reference; no reader for that flag was found in the current node source, so
+do not treat it as proof that authentication is enabled or working.
 
-> **Linux Epoll Optimization:** On Linux, mining DataThreads use a dedicated `epoll`
-> event loop with 1 ms timeout for sub-millisecond I/O responsiveness.  Non-Linux
-> platforms fall back to `poll()` with a 10 ms timeout.  Production mining nodes
-> should run on **Linux** for optimal performance.  See
-> [Linux Epoll Mining Architecture](docs/current/mining/linux-epoll-mining-architecture.md)
-> for details.
+Use the [localhost sample](config/nexus.conf.localhost-mining) or the
+[Windows sample](config/nexus.conf.windows-localhost-mining) for a fuller
+example. For unattended mining, the configuration reference explains
+`autologin`. Protect files containing credentials.
 
-For a complete reference see [nexus.conf Reference](docs/reference/nexus.conf.md).
+For remote miners, use a trusted VPN or authenticated encrypted tunnel with
+port-scoped access rules. Falcon mining authentication does not encrypt the
+connection. Native mining TLS is lab-only, and Noise is an opt-in Linux pilot;
+see [encrypted mining transports](docs/current/mining/encrypted-mining-transports.md).
 
 ## Developing
 

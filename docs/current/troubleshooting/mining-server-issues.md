@@ -4,6 +4,10 @@
 
 This guide helps diagnose and resolve common issues with the Nexus node mining server. It covers startup problems, connection issues, performance problems, and block validation failures.
 
+The commands below use the default Linux mainnet log path. For testnet it
+is `~/.Nexus/testnet/log/0.log`; for other platforms or a custom data
+directory, see the [configuration reference](../../reference/nexus.conf.md).
+
 ---
 
 ## "Mining server not starting"
@@ -29,14 +33,9 @@ lsof -i :9323
 ps aux | grep nexus
 ```
 
-**If port is in use:**
-```bash
-# Kill existing process
-killall nexus
-
-# Or kill specific PID
-kill <PID>
-```
+**If the port is in use:** Identify the service holding it. Stop that
+specific instance gracefully if it is yours, or choose another port and
+update the miner configuration to match.
 
 #### 2. Verify Configuration
 
@@ -46,25 +45,15 @@ Check `nexus.conf`:
 # Must be enabled
 mining=1
 
-# Verify port (optional, defaults to 9323 mainnet / 8323 testnet)
+# Stateless port (9323 on both mainnet and testnet; legacy defaults to 8323)
 miningport=9323
 ```
 
 #### 3. Check Firewall
 
-```bash
-# Ubuntu/Debian
-sudo ufw status
-sudo ufw allow 9323/tcp
-
-# CentOS/RHEL
-sudo firewall-cmd --list-all
-sudo firewall-cmd --permanent --add-port=9323/tcp
-sudo firewall-cmd --reload
-
-# Check iptables
-sudo iptables -L -n | grep 9323
-```
+For a remote miner, check that the firewall permits its trusted VPN or
+tunnel address on the selected mining port. Do not open plaintext mining
+ports to untrusted networks.
 
 #### 4. Verify No Other Mining Servers Running
 
@@ -92,10 +81,10 @@ sudo setcap 'cap_net_bind_service=+ep' /path/to/nexus
 
 ```bash
 # View recent logs
-tail -f ~/.Nexus/debug.log | grep Mining
+tail -f ~/.Nexus/log/0.log | grep -i mining
 
 # Search for error messages
-grep -i "error\|failed" ~/.Nexus/debug.log | grep -i mining
+grep -Ei 'error|failed' ~/.Nexus/log/0.log | grep -i mining
 ```
 
 ---
@@ -114,22 +103,15 @@ grep -i "error\|failed" ~/.Nexus/debug.log | grep -i mining
 
 ```bash
 # Monitor for connection attempts
-tail -f ~/.Nexus/debug.log | grep Mining
+tail -f ~/.Nexus/log/0.log | grep -i mining
 
 # Look for miner connections
-grep "Miner connected" ~/.Nexus/debug.log
+grep "Miner connected" ~/.Nexus/log/0.log
 ```
 
 #### 2. Verify Mining Enabled
 
-```bash
-# Check via RPC
-./nexus system/get/info | grep mining
-
-# Should show: "mining": true
-```
-
-Or check `nexus.conf`:
+Check `nexus.conf` and confirm startup reported the expected listener:
 
 ```ini
 mining=1  # Must be uncommented and set to 1
@@ -166,22 +148,19 @@ nmap -p 9323 <node_ip>
 
 **For remote mining:**
 ```ini
-# Allow specific IP/network
-llpallowip=192.168.1.0/24
-
-# Or allow all (use with caution)
-llpallowip=0.0.0.0/0
+# Replace with the trusted miner's IPv4 address as seen by the node.
+llpallowip=192.0.2.10:9323
 ```
 
 #### 5. Verify SSL Configuration
 
-If using SSL:
+Native mining TLS is for isolated lab testing only. If testing it:
 
 ```ini
 miningssl=1
 miningsslrequired=1
-sslcert=/path/to/server.crt
-sslkey=/path/to/server.key
+miningsslcertificate=/path/to/server.crt
+miningsslcertificatekey=/path/to/server.key
 ```
 
 **Check certificate:**
@@ -207,21 +186,14 @@ If DDoS protection is too aggressive:
 # Relax DDoS settings
 miningddos=1
 miningcscore=10        # Increase from default 1
-miningrscore=500       # Increase from default 50
+miningrscore=500       # Default request threshold
 miningtimespan=120     # Increase from default 60
 ```
 
 #### 7. Verify Miner Configuration
 
-On miner side:
-
-```bash
-# Check miner command
-nexusminer --host=<node_ip> --port=9323
-
-# Enable verbose logging
-nexusminer --host=<node_ip> --port=9323 --verbose=3
-```
+Set the node address and lane in the [miner configuration](https://github.com/NamecoinGithub/NexusMiner/blob/MINER/configs/README.md)
+and launch `./NexusMiner miner.config`.
 
 ---
 
@@ -242,7 +214,7 @@ High percentage of submitted blocks are rejected.
 
 ```bash
 # Count rejection reasons
-grep "Block rejected" ~/.Nexus/debug.log | \
+grep "Block rejected" ~/.Nexus/log/0.log | \
   sed 's/.*reason: \([^)]*\).*/\1/' | \
   sort | uniq -c | sort -rn
 ```
@@ -337,15 +309,10 @@ Look for template age in logs:
 
 #### 6. Validate Falcon Keys
 
-On miner:
-
-```bash
-# Verify Falcon keys are valid
-nexusminer --check-keys
-
-# Regenerate if corrupted
-nexusminer --generate-keys --falcon=1024
-```
+Follow the [NexusMiner mining setup guide](https://github.com/NamecoinGithub/NexusMiner/blob/MINER/configs/README.md).
+Check that the configured public and private keys are the intended pair before
+regenerating them. NODE5 does not provide the node-side miner key whitelist
+mentioned in that guide.
 
 ---
 
@@ -367,7 +334,7 @@ Default session timeout is 24 hours. If miners disconnect before:
 
 ```bash
 # Review disconnect logs
-grep "Miner disconnected" ~/.Nexus/debug.log | \
+grep "Miner disconnected" ~/.Nexus/log/0.log | \
   grep -o "session [0-9]*" | \
   sort | uniq -c
 ```
@@ -395,12 +362,8 @@ mtr <node_ip>
 
 #### 3. Enable Keepalives
 
-On miner:
-
-```bash
-# Configure keepalive interval
-nexusminer --keepalive=300  # 5 minutes
-```
+Check the `keepalive_interval` setting in the miner's TOML file. The
+value is in hours; see the [miner config reference](https://github.com/NamecoinGithub/NexusMiner/blob/MINER/configs/MASTER-REFERENCE.config).
 
 #### 4. Check Node Resource Exhaustion
 
@@ -508,7 +471,7 @@ verbose=4  # Detailed timing information
 
 Review logs for bottlenecks:
 ```bash
-grep "template generation" ~/.Nexus/debug.log | \
+grep "template generation" ~/.Nexus/log/0.log | \
   awk '{print $NF}' | sort -n | tail -20
 ```
 
@@ -528,7 +491,7 @@ grep "template generation" ~/.Nexus/debug.log | \
 
 ```bash
 # Monitor session count
-grep "Session" ~/.Nexus/debug.log | \
+grep "Session" ~/.Nexus/log/0.log | \
   grep -o "count=[0-9]*" | \
   tail -1
 ```
@@ -662,7 +625,7 @@ cat /etc/os-release
 grep -v password ~/.Nexus/nexus.conf
 
 # Recent logs (last 100 lines)
-tail -100 ~/.Nexus/debug.log
+tail -100 ~/.Nexus/log/0.log
 
 # Network connectivity
 netstat -tuln | grep 9323
@@ -692,7 +655,7 @@ Include:
 - [Mining Server Architecture](../mining/mining-server.md)
 - [Stateless Protocol](../mining/stateless-protocol.md)
 - [Configuration Reference](../../reference/nexus.conf.md)
-- [NexusMiner Troubleshooting](https://github.com/Nexusoft/NexusMiner/blob/main/docs/current/troubleshooting/connection-issues.md)
+- [NexusMiner Troubleshooting](https://github.com/NamecoinGithub/NexusMiner/blob/MINER/docs/current/troubleshooting.md)
 
 ---
 

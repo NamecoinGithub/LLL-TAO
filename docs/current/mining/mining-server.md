@@ -125,9 +125,8 @@ Miner connects → MINER_AUTH packet → Node validates → Session created
 1. Extract genesis hash and Falcon public key
 2. Verify genesis exists on blockchain
 3. Validate Falcon key format (897 or 1793 bytes)
-4. Check optional whitelist (`-minerallowkey`)
-5. Create session with ChaCha20 key
-6. Send MINER_AUTH_RESPONSE with session ID
+4. Verify the signed challenge response and bind the authenticated session
+5. Return the authentication result
 
 **Duration:** <2ms typical
 
@@ -457,20 +456,12 @@ opt-in Linux node build. `miningnoise=1` replaces plaintext mining on the same
 ports, requires a Noise-capable miner, and cannot be combined with `miningssl`.
 It does not change public P2P configuration.
 
-### Key Whitelisting
+### Mining access
 
-Restrict mining to specific Falcon public keys:
-
-```ini
-# Whitelist specific miner keys
-minerallowkey=0123456789abcdef...
-minerallowkey=fedcba9876543210...
-```
-
-**Use Cases:**
-- Private mining pools
-- Corporate mining operations
-- Restricted testnet access
+Use the [port-scoped `llpallowip` rules](../../reference/nexus.conf.md#llpallowip)
+and firewall restrictions to limit mining access. `minerallowkey` is not
+implemented in this branch. See [Falcon verification](../authentication/falcon-verification.md)
+for miner authentication.
 
 ---
 
@@ -482,8 +473,8 @@ minerallowkey=fedcba9876543210...
 |-----------|------|---------|-------------|
 | `mining` | bool | `false` | Enable mining server |
 | `miningport` | int | `9323` | Mining server port |
-| `miningthreads` | int | CPU cores | Worker thread count |
-| `miningtimeout` | int | `30` | Socket timeout (seconds) |
+| `miningthreads` | int | `8` | LLP worker threads per lane |
+| `miningtimeout` | int | `300` | Fallback socket read-idle timeout (seconds) |
 
 ### Security Settings
 
@@ -495,14 +486,13 @@ minerallowkey=fedcba9876543210...
 | `miningsslcertificatekey` | path | none | PEM server private key |
 | `miningsslclientca` | path | none | Require client certificates from this CA |
 | `miningddos` | bool | `false` | Enable DDoS protection |
-| `minerallowkey` | string | none | Whitelist Falcon public keys |
 
 ### Performance Settings
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `miningcscore` | int | `1` | Connection score threshold |
-| `miningrscore` | int | `50` | Request score threshold |
+| `miningrscore` | int | `500` | Request score threshold |
 | `miningtimespan` | int | `60` | DDoS time window (seconds) |
 
 **Full Reference:** [nexus.conf.md](../../reference/nexus.conf.md)

@@ -414,6 +414,5 @@ Future versions will maintain backward compatibility where possible. Breaking ch
 For questions or issues with the Mining API:
 
 - **Documentation:** See [POOL_OPERATOR_GUIDE.md](POOL_OPERATOR_GUIDE.md)
-- **Protocol:** See [POOL_DISCOVERY_PROTOCOL.md](POOL_DISCOVERY_PROTOCOL.md)
 - **Issues:** Report on GitHub
 - **Community:** Discord and forums

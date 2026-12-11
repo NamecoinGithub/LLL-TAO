@@ -196,4 +196,4 @@ Last Updated: 2026-03-13
 
 ---
 
-*See also: [degraded-mode-recovery.md](../../current/mining/degraded-mode-recovery.md) for the full Technical Error Report and recovery validation checklist.*
+*See also: the [archived degraded-mode recovery report](../../archive/degraded-mode-recovery.md) and its validation checklist.*
