@@ -4674,7 +4674,9 @@ namespace LLP
         const bool fMatchingGet = matchingGet != m_blockTxResponses.end()
             && IsMatchingTxResponseBlock(matchingGet->window, hashBlock);
 
-        if(producer && !m_pendingTxRequests.empty() && !(nStatus & TAO::Ledger::PROCESS::REJECTED))
+        /* An orphan or incomplete block may return before its producer is validated. */
+        if(producer && !m_pendingTxRequests.empty()
+        && (nStatus & (TAO::Ledger::PROCESS::ACCEPTED | TAO::Ledger::PROCESS::DUPLICATE)))
         {
             const auto hashProducer = producer->GetHash();
             const auto request = m_pendingTxRequests.find(hashProducer);

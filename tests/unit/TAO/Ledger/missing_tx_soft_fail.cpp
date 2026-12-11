@@ -5773,6 +5773,45 @@ TEST_CASE("Standalone predecessor GETs work before transaction subscription",
         REQUIRE_FALSE(requester.ProcessPacket());
     }
 
+    SECTION("An orphan block leaves its predecessor request pending")
+    {
+        using namespace TAO::Ledger;
+        TritiumBlock block;
+        block.nVersion = 7;
+        block.nChannel = 2;
+        block.nHeight = 201;
+        block.hashPrevBlock = uint1024_t(0x73209);
+        block.producer = predecessor;
+        const auto hashBlock = block.GetHash();
+        REQUIRE_FALSE(LLD::Ledger->HasBlock(block.hashPrevBlock));
+        REQUIRE_FALSE(LLD::Ledger->HasBlock(hashBlock));
+
+        /* Suppress the unrelated branch fetch so the reply needs the standalone GET. */
+        REQUIRE(mapLastOrphanRequest.emplace(block.hashPrevBlock, runtime::timestamp()).second);
+        struct OrphanCleanup
+        {
+            uint1024_t block;
+            uint1024_t parent;
+            ~OrphanCleanup()
+            {
+                mapOrphans.Remove(block);
+                mapLastOrphanRequest.erase(parent);
+            }
+        } orphanCleanup{hashBlock, block.hashPrevBlock};
+
+        REQUIRE(requester.RequestTritiumTransaction(hash) == Node::TxRequestResult::QUEUED);
+        REQUIRE(responder.PushMessage(Node::TYPES::BLOCK, uint8_t(Node::SPECIFIER::TRITIUM), block));
+        readPacket(responder, requester, Node::TYPES::BLOCK);
+        REQUIRE(requester.ProcessPacket());
+        REQUIRE(mapOrphans.Contains(hashBlock));
+        REQUIRE(requester.RequestTritiumTransaction(hash) == Node::TxRequestResult::PENDING);
+
+        serveRequest(Node::ACTION::GET, false);
+        readPacket(responder, requester, Node::TYPES::TRANSACTION);
+        REQUIRE(requester.ProcessPacket());
+        REQUIRE_FALSE(requester.ProcessPacket());
+    }
+
     SECTION("A producer reply frees a slot without mistaking an earlier block GET for the reply")
     {
         auto producer = predecessor;

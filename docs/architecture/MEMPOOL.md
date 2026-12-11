@@ -151,7 +151,7 @@ flowchart TD
 
 When `Accept()` or `Check()` asks a Tritium peer for a missing sigchain predecessor, the peer can return a standalone transaction before normal transaction subscriptions are enabled. Recovery tracks up to 64 outstanding hashes per connection, for up to 30 seconds each. A transaction matching a pending GET must have a valid signature even during sync. If the same transaction is returned by overlapping block and standalone requests, the request queued first takes precedence. Standalone requests do not open a block response window, enable a subscription, or skip mempool validation.
 
-Block recovery tracks outstanding responses in request order. Each recovery GET or LIST has its own `COMPLETED` nonce, so an empty response still ends its window and LIST completion does not depend on a `LASTINDEX` subscription. A producer transaction GET may be answered with its containing Tritium block; a matching producer retires the standalone request without bypassing block validation.
+Block recovery tracks outstanding responses in request order. Each recovery GET or LIST has its own `COMPLETED` nonce, so an empty response still ends its window and LIST completion does not depend on a `LASTINDEX` subscription. A producer transaction GET may be answered with its containing Tritium block. The request retires only if the block is accepted or the stored block confirms the matching producer; orphan and incomplete blocks leave the request pending.
 
 If an orphan's predecessor GET cannot be queued, the orphan retains it for retry on a connected peer's next ping, including during synchronization. Each ping queues at most 64 retries; removing the orphan cancels its unsent retry.
 
