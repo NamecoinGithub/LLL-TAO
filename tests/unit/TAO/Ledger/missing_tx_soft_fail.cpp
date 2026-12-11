@@ -5342,6 +5342,168 @@ TEST_CASE("Block inventory request tracking is bounded and reuses expired entrie
 }
 
 #ifndef WIN32
+TEST_CASE("Failed orphan predecessor requests are retried when a peer has capacity",
+    "[ledger][process][predecessor-response][orphan-retry]")
+{
+    using Node = LLP::TritiumNode;
+    using namespace TAO::Ledger;
+    using namespace TAO::Operation;
+    using namespace TAO::Register;
+
+    LedgerGuard env;
+    Mempool& pool = mempool;
+    Transaction predecessor;
+    predecessor.hashGenesis = Credentials::Genesis("orphan-retry-predecessor");
+    predecessor.nTimestamp = runtime::unifiedtimestamp();
+    const uint512_t hashPrev = predecessor.GetHash();
+
+    Transaction orphan;
+    orphan.hashGenesis = Credentials::Genesis("orphan-retry-child");
+    orphan.nSequence = 1;
+    orphan.hashPrevTx = hashPrev;
+    orphan.nTimestamp = runtime::unifiedtimestamp();
+    orphan.nKeyType = SIGNATURE::BRAINPOOL;
+    orphan.nNextType = SIGNATURE::BRAINPOOL;
+    orphan.NextHash(LLC::GetRand512());
+    const Address address(Address::OBJECT);
+    Object object;
+    object << std::string("value") << uint8_t(TYPES::MUTABLE) << uint8_t(TYPES::UINT8_T) << uint8_t(1);
+    orphan[0] << uint8_t(OP::CREATE) << address << uint8_t(REGISTER::OBJECT) << object.GetState();
+    REQUIRE(orphan.Build());
+    orphan.Sign(LLC::GetRand512());
+    REQUIRE(orphan.Check());
+    struct OrphanCleanup
+    {
+        Mempool& pool;
+        uint512_t hash;
+        ~OrphanCleanup() { pool.Remove(hash); }
+    } orphanCleanup{pool, orphan.GetHash()};
+    REQUIRE_FALSE(pool.Accept(orphan));
+    REQUIRE(pool.Has(orphan.GetHash()));
+
+    int fds[2] = {-1, -1};
+    Node requester;
+    Node responder;
+    struct Cleanup
+    {
+        Node& requester;
+        Node& responder;
+        int (&fds)[2];
+        uint512_t hashPrev;
+        uint512_t hashOther;
+        ~Cleanup()
+        {
+            requester.fCONNECTED.store(false);
+            requester.fd = responder.fd = -1;
+            for(int fd : fds)
+                if(fd >= 0)
+                    close(fd);
+            LLD::Ledger->EraseTx(hashPrev);
+            LLD::Ledger->EraseTx(hashOther);
+        }
+    };
+
+    Transaction other;
+    other.hashGenesis = Credentials::Genesis("orphan-retry-other");
+    other.nTimestamp = runtime::unifiedtimestamp();
+    const uint512_t hashOther = other.GetHash();
+    Cleanup cleanup{requester, responder, fds, hashPrev, hashOther};
+    REQUIRE(socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0);
+    requester.fd = fds[0];
+    responder.fd = fds[1];
+    requester.fCONNECTED.store(true);
+    for(Node* peer : {&requester, &responder})
+    {
+        peer->events = POLLIN;
+        peer->nCurrentSession = 1;
+        peer->nProtocolVersion = LLP::PROTOCOL_VERSION;
+    }
+
+    SECTION("A full peer is retried after a reply frees a slot")
+    {
+        REQUIRE(LLD::Ledger->WriteTx(hashOther, other));
+        REQUIRE(requester.RequestTritiumTransaction(hashOther));
+        for(uint32_t n = 1; n < 64; ++n)
+            REQUIRE(requester.RequestTritiumTransaction(uint512_t(n)));
+        const auto full = requester.PACKETS.load();
+        pool.RetryOrphanRequests(requester);
+        REQUIRE(requester.PACKETS.load() == full);
+
+        REQUIRE(responder.PushMessage(Node::TYPES::TRANSACTION, uint8_t(Node::SPECIFIER::TRITIUM), other));
+        while(responder.Buffered() > 0)
+            REQUIRE(responder.Flush() > 0);
+        requester.ReadPacket();
+        REQUIRE(requester.PacketComplete());
+        REQUIRE(requester.ProcessPacket());
+
+        const auto afterReply = requester.PACKETS.load();
+        pool.RetryOrphanRequests(requester);
+        REQUIRE(requester.PACKETS.load() == afterReply + 1);
+        pool.RetryOrphanRequests(requester);
+        REQUIRE(requester.PACKETS.load() == afterReply + 1);
+
+        REQUIRE(LLD::Ledger->WriteTx(hashPrev, predecessor));
+        REQUIRE(responder.PushMessage(Node::TYPES::TRANSACTION, uint8_t(Node::SPECIFIER::TRITIUM), predecessor));
+        while(responder.Buffered() > 0)
+            REQUIRE(responder.Flush() > 0);
+        requester.ResetPacket();
+        requester.ReadPacket();
+        REQUIRE(requester.PacketComplete());
+        REQUIRE(requester.ProcessPacket());
+        REQUIRE_FALSE(requester.ProcessPacket());
+    }
+
+    SECTION("Removing the orphan cancels the unsent retry")
+    {
+        pool.Remove(orphan.GetHash());
+        const auto sent = requester.PACKETS.load();
+        pool.RetryOrphanRequests(requester);
+        REQUIRE(requester.PACKETS.load() == sent);
+    }
+
+    SECTION("A disconnected peer leaves the request for another attempt")
+    {
+        requester.fCONNECTED.store(false);
+        const auto sent = requester.PACKETS.load();
+        pool.RetryOrphanRequests(requester);
+        REQUIRE(requester.PACKETS.load() == sent);
+        requester.fCONNECTED.store(true);
+        pool.RetryOrphanRequests(requester);
+        REQUIRE(requester.PACKETS.load() == sent + 1);
+    }
+
+    SECTION("A failed send is retained")
+    {
+        requester.fd = -1;
+        const auto sent = requester.PACKETS.load();
+        pool.RetryOrphanRequests(requester);
+        REQUIRE(requester.PACKETS.load() == sent);
+        requester.fd = fds[0];
+        pool.RetryOrphanRequests(requester);
+        REQUIRE(requester.PACKETS.load() == sent + 1);
+    }
+
+    SECTION("The peer ping event drives retries")
+    {
+        REQUIRE(LLD::Ledger->WriteTx(hashPrev, predecessor));
+        REQUIRE_FALSE(config::fShutdown.load());
+        REQUIRE_FALSE(config::fSuspended.load());
+        requester.nLastPing.store(0);
+        const auto sent = requester.PACKETS.load();
+        requester.Event(LLP::EVENTS::GENERIC, 0);
+        REQUIRE(requester.nLastPing.load() != 0);
+        REQUIRE(requester.PACKETS.load() >= sent + 2);
+
+        REQUIRE(responder.PushMessage(Node::TYPES::TRANSACTION, uint8_t(Node::SPECIFIER::TRITIUM), predecessor));
+        while(responder.Buffered() > 0)
+            REQUIRE(responder.Flush() > 0);
+        requester.ReadPacket();
+        REQUIRE(requester.PacketComplete());
+        REQUIRE(requester.ProcessPacket());
+        REQUIRE_FALSE(requester.ProcessPacket());
+    }
+}
+
 TEST_CASE("A peer can answer a standalone predecessor GET before transaction subscription",
     "[ledger][process][predecessor-response]")
 {

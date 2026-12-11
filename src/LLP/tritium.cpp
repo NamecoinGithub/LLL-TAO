@@ -456,6 +456,10 @@ namespace LLP
                     /* Push new message. */
                     PushMessage(ACTION::PING, nNonce);
 
+                    /* Retry failed orphan GETs even while the chain is syncing. */
+                    if(!config::fSuspended.load() && Connected())
+                        TAO::Ledger::mempool.RetryOrphanRequests(*this);
+
                     /* Rebroadcast transactions. */
                     if(!TAO::Ledger::ChainState::Synchronizing())
                     {

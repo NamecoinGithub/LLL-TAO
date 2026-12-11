@@ -320,6 +320,9 @@ namespace TAO
             /** Oprhan transactions in queue. **/
             std::map<uint512_t, TAO::Ledger::Transaction> mapOrphans;
 
+            /** Missing predecessors whose GET could not be queued. **/
+            std::set<uint512_t> setOrphanRequestsToRetry;
+
 
             /** MAp of orphan transactions so we can retrieve from memory if we have. **/
             std::map<uint512_t, TAO::Ledger::Transaction> mapOrphansByIndex;
@@ -414,6 +417,9 @@ namespace TAO
              *
              **/
             void ProcessOrphans(const uint512_t& hash);
+
+            /** Retry failed predecessor GETs on a connected peer. **/
+            void RetryOrphanRequests(LLP::TritiumNode& peer);
 
 
             /** IsSpent

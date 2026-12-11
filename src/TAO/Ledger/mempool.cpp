@@ -48,6 +48,8 @@ namespace TAO
 
         Mempool mempool;
 
+        static constexpr size_t MAX_ORPHAN_REQUEST_RETRIES_PER_PING = 64;
+
         /** Default Constructor. **/
         Mempool::Mempool()
         : MUTEX                       ( )
@@ -60,6 +62,7 @@ namespace TAO
         , mapConflictDependentsByIndex( )
         , nConflictDepDrainDepth      (0)
         , mapOrphans                  ( )
+        , setOrphanRequestsToRetry    ( )
         , mapRequestCount             ( )
         , mapClaimed                  ( )
         , mapRejected                 ( )
@@ -469,7 +472,8 @@ namespace TAO
                         if(pnode)
                             ++pnode->nConsecutiveOrphans;
 
-                        /* Ask for our previous transaction now. */
+                        /* Retain the request until a peer can queue it. */
+                        setOrphanRequestsToRetry.insert(tx.hashPrevTx);
                         if(LLP::TRITIUM_SERVER)
                         {
                             /* Get a random node in case we have an unreliable node that gave us an ORPHAN */
@@ -478,7 +482,10 @@ namespace TAO
 
                             /* Ask the random node for our orphan data. */
                             if(pCheck && pCheck->Connected())
-                                pCheck->RequestTritiumTransaction(tx.hashPrevTx);
+                            {
+                                if(pCheck->RequestTritiumTransaction(tx.hashPrevTx))
+                                    setOrphanRequestsToRetry.erase(tx.hashPrevTx);
+                            }
                             else
                                 debug::log(1, FUNCTION, "No connected peer to request orphan predecessor ", tx.hashPrevTx.SubString());
                         }
@@ -698,7 +705,10 @@ namespace TAO
                 mapLedger[hashTx] = tx;
                 const auto orphan = mapOrphans.find(tx.hashPrevTx);
                 if(orphan != mapOrphans.end() && orphan->second.GetHash() == hashTx)
+                {
                     mapOrphans.erase(orphan);
+                    setOrphanRequestsToRetry.erase(tx.hashPrevTx);
+                }
                 setOrphansByIndex.erase(hashTx);
                 mapOrphansByIndex.erase(hashTx);
 
@@ -795,6 +805,7 @@ namespace TAO
                 {
                     /* Erase the transaction. */
                     mapOrphans.erase(hashTx);
+                    setOrphanRequestsToRetry.erase(hashTx);
                     setOrphansByIndex.erase(hashThis);
                     mapOrphansByIndex.erase(hashThis);
 
@@ -818,11 +829,32 @@ namespace TAO
 
                 /* Erase the transaction. */
                 mapOrphans.erase(hashTx);
+                setOrphanRequestsToRetry.erase(hashTx);
                 setOrphansByIndex.erase(hashThis);
                 mapOrphansByIndex.erase(hashThis);
 
                 /* Set the hashTx. */
                 hashTx = hashThis;
+            }
+        }
+
+
+        void Mempool::RetryOrphanRequests(LLP::TritiumNode& peer)
+        {
+            RECURSIVE(MUTEX);
+
+            if(!peer.Connected())
+                return;
+
+            size_t nRetried = 0;
+            auto it = setOrphanRequestsToRetry.begin();
+            while(it != setOrphanRequestsToRetry.end() && nRetried < MAX_ORPHAN_REQUEST_RETRIES_PER_PING)
+            {
+                if(!peer.RequestTritiumTransaction(*it))
+                    break;
+
+                it = setOrphanRequestsToRetry.erase(it);
+                ++nRetried;
             }
         }
 
@@ -1104,7 +1136,10 @@ namespace TAO
                 const TAO::Ledger::Transaction& txOrphan = mapOrphansByIndex[hashTx];
                 const auto itOrphan = mapOrphans.find(txOrphan.hashPrevTx);
                 if(itOrphan != mapOrphans.end() && itOrphan->second.GetHash() == hashTx)
+                {
+                    setOrphanRequestsToRetry.erase(txOrphan.hashPrevTx);
                     mapOrphans.erase(itOrphan);
+                }
 
                 mapOrphansByIndex.erase(hashTx);
             }
@@ -1118,6 +1153,7 @@ namespace TAO
                 /* Erase from the memory map. */
                 mapClaimed.erase(tx.hashPrevTx);
                 mapOrphans.erase(tx.hashPrevTx);
+                setOrphanRequestsToRetry.erase(tx.hashPrevTx);
                 mapLedger.erase(hashTx);
 
                 return true;

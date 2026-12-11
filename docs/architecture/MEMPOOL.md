@@ -151,6 +151,8 @@ flowchart TD
 
 When `Accept()` or `Check()` asks a Tritium peer for a missing sigchain predecessor, the peer can return a standalone transaction before normal transaction subscriptions are enabled. Recovery tracks up to 64 outstanding hashes per connection, for up to 30 seconds each. A matching reply consumes the request. This does not open a block transaction response window, enable a subscription, or skip mempool validation.
 
+If an orphan's predecessor GET cannot be queued, the orphan retains it for retry on a connected peer's next ping, including during synchronization. Each ping queues at most 64 retries; removing the orphan cancels its unsent retry.
+
 ---
 
 ## 5. What not to do
