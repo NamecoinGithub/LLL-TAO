@@ -31,6 +31,19 @@ Run a synchronized full node with an unlocked mining session. In the node's
 
 ```conf
 mining=1
+
+# --- Network ---
+listen=1
+maxconnections=99
+llpallowip=127.0.0.1:9323  # Local stateless lane
+llpallowip=127.0.0.1:8323  # Local legacy lane
+
+# Historical VPN configuration, retained for reference:
+#llpallowip=0.0.0.0:9323
+#llpallowip=0.0.0.0:8323
+
+# --- Post-Quantum Authentication ---
+falcon=1
 ```
 
 By default, the stateless lane listens on `9323` (16-bit framing) and the
@@ -38,6 +51,15 @@ legacy lane on `8323` (8-bit framing), on both mainnet and testnet. Set
 `legacyminingport=0` if you do not need the legacy lane. Loopback miners
 need no `llpallowip` entry. Choose the matching lane in the
 [NexusMiner configuration](https://github.com/NamecoinGithub/NexusMiner/tree/MINER/configs).
+
+The historical `0.0.0.0` VPN entries are shown as comments, not as a tested
+allow-all configuration: this branch's filter compares the connecting IPv4
+address, and `0.0.0.0` does not match arbitrary VPN peers. Use the actual
+VPN source address and destination port, as explained in the
+[VPN access reference](docs/reference/nexus.conf.md#llpallowip). VPN behavior
+still needs end-to-end testing. `falcon=1` is retained for transition
+reference; no reader for that flag was found in the current node source, so
+do not treat it as proof that authentication is enabled or working.
 
 Use the [localhost sample](config/nexus.conf.localhost-mining) or the
 [Windows sample](config/nexus.conf.windows-localhost-mining) for a fuller

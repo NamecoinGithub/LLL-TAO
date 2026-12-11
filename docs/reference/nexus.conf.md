@@ -86,11 +86,36 @@ llpallowip=192.0.2.10:9323
 llpallowip=192.0.2.11:8323
 ```
 
-These are documentation addresses; replace them with trusted sources.
-Octet wildcards such as `192.0.2.*:9323` are supported, but CIDR notation,
-portless entries and `0.0.0.0` as an allow-all value are not. Loopback
-(`127.0.0.1` and `::1`) already passes the node's permission check. A
-remote API or RPC listener also needs its own permissions; a mining entry
+Replace these documentation addresses with the miner's VPN IPv4 address
+as seen by the node; NAT or a tunnel may change it. Repeat for each miner
+and each lane used. A portless `llpallowip=127.0.0.1` is ignored by the
+filter parser, although loopback (`127.0.0.1` and `::1`) is already allowed.
+
+The following settings were previously used as VPN references:
+
+```ini
+#llpallowip=0.0.0.0:9323
+#llpallowip=0.0.0.0:8323
+```
+
+In the current `NODE5` source these match only the literal peer address
+`0.0.0.0`; they do not mean "all interfaces" or match arbitrary VPN
+addresses. They are retained for historical troubleshooting, not as
+verified VPN settings. If a previous deployment needed them, check the exact
+node version and the source address seen at the listener before changing it.
+Octet wildcards such as `192.0.2.*:9323` are supported; CIDR notation is not.
+`*.*.*.*:9323` and `*.*.*.*:8323` match all IPv4 sources on the respective
+ports, so use them only when firewall rules restrict access to a trusted
+network. The wildcard does not itself configure a VPN or encrypt traffic.
+
+For VPN troubleshooting, verify the tunnel is connected on both hosts,
+that the miner targets the node's VPN address and the intended lane, and
+that the firewall allows the traffic. Check the node log for `Denied by
+allowip whitelist` and the peer address it reports. A successful TCP
+connection alone does not establish that authentication, work delivery, and
+block submission work. No end-to-end VPN test has been established here.
+
+A remote API or RPC listener also needs its own permissions; a mining entry
 never grants access to other ports.
 
 For details, see the [argument parser](../../src/Util/args.cpp) and
@@ -99,10 +124,13 @@ For details, see the [argument parser](../../src/Util/args.cpp) and
 
 ## Authentication & Security
 
-Mining authentication is negotiated with the miner; `falcon=1` is not
-required, and `minerallowkey` is not a supported node access control on
-this branch. Use the network restrictions above. Do not copy miners'
-private keys to the node.
+`falcon=1` is retained in the mining examples as a transition reference.
+The current `NODE5` source has Falcon authentication handlers but no
+identified reader for the `falcon` configuration key. Its presence does not
+establish that a miner can authenticate, and its behavior in a different
+version or deployment has not been tested here. `minerallowkey` is not a
+supported node access control on this branch. Use the network restrictions
+above. Do not copy miners' private keys to the node.
 
 The node needs a synchronized chain and an unlocked mining session to serve
 work. For unattended operation with an existing signature chain in

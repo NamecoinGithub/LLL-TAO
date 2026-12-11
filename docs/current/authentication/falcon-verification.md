@@ -24,8 +24,10 @@ implementation details.
 
 - Configure the key and network settings on the miner using the
   [NexusMiner key setup guide](https://github.com/NamecoinGithub/NexusMiner/blob/MINER/docs/current/authentication/falcon-keygen-guide.md).
-  Keep the private key on the miner. The node does not need `falcon=1`,
-  `minerallowkey`, or `physicalsigner` in `nexus.conf`.
+  Keep the private key on the miner. The examples retain `falcon=1` for
+  transition reference, but no reader for that flag was identified in the
+  current node source. `minerallowkey` and `physicalsigner` are not known
+  node-side controls on this branch.
 - Verify the miner connects to the configured legacy or stateless lane.
   For non-loopback miners, use the node's
   [port-scoped allowlist](../../reference/nexus.conf.md#llpallowip) over a
