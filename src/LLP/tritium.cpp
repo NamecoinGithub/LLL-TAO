@@ -85,6 +85,16 @@ namespace LLP
     static constexpr size_t MAX_PENDING_TX_REQUESTS_PER_PEER = 64;
     static constexpr size_t MAX_BLOCK_TX_RESPONSES_PER_PEER = 64;
 
+    static bool DeferPeerBestRecoveryDuringSync()
+    {
+        if(TritiumNode::fSynchronized.load() || TAO::Ledger::nSyncSession.load() == 0)
+            return false;
+
+        const uint64_t nLast = TritiumNode::nLastTimeReceived.load();
+        const uint64_t nNow = runtime::timestamp();
+        return nLast != 0 && (nNow < nLast || nNow - nLast < 30);
+    }
+
 
     /* [Option 3] Global cooldown timestamp for the periodic, chain-tip-independent
      * mempool conflict-reconciliation sweep (see EVENTS::GENERIC below). File-scope
@@ -553,6 +563,7 @@ namespace LLP
                     Subscribe(SUBSCRIPTION::BESTCHAIN | SUBSCRIPTION::BESTHEIGHT);
 
                 if(LLD::Ledger && nCurrentSession != 0 && hashBestChain != 0
+                && !DeferPeerBestRecoveryDuringSync()
                 && hashBestChain != TAO::Ledger::ChainState::hashBestChain.load())
                 {
                     if(m_peerBestRetry.Due())
@@ -718,6 +729,8 @@ namespace LLP
                     LOCK(m_txRespWindowMutex);
                     m_pendingTxRequests.clear();
                     m_blockTxResponses.clear();
+                    m_nextBlockWindowWarning = {};
+                    m_nDeferredBlockWindowRequests = 0;
                 }
 
                 /* Reset session, notifications, subscriptions etc */
@@ -2873,6 +2886,9 @@ namespace LLP
                  * queueing outcome is known. */
                 for(const auto& pending : vPendingBestChainRecovery)
                 {
+                    if(DeferPeerBestRecoveryDuringSync())
+                        break;
+
                     const bool fMatchingBlockGet = fInventoryGetQueued
                         && (setBlockInventoryGets.count(pending.first) != 0);
                     const bool fOutstandingBlockGet = fMatchingBlockGet
@@ -4604,8 +4620,30 @@ namespace LLP
         /* Commit the window in the same order as standalone GETs are queued. */
         LOCK(m_txRespWindowMutex);
         OldestBlockResponse(runtime::timestamp());
+        if(eKind == TxResponseKind::GET
+        && std::any_of(m_blockTxResponses.begin(), m_blockTxResponses.end(),
+            [&hashTarget](const auto& response) {
+                return IsMatchingTxResponseBlock(response.window, hashTarget);
+            }))
+        {
+            debug::log(2, NODE, "block recovery GET already pending: ", hashTarget.SubString());
+            return false;
+        }
+
         if(m_blockTxResponses.size() >= MAX_BLOCK_TX_RESPONSES_PER_PEER)
-            return debug::error(NODE, "block response window limit reached");
+        {
+            ++m_nDeferredBlockWindowRequests;
+            const auto now = std::chrono::steady_clock::now();
+            if(now >= m_nextBlockWindowWarning)
+            {
+                debug::warning(NODE, "block response window limit reached; ",
+                    m_nDeferredBlockWindowRequests, " recovery requests not queued (limit=",
+                    MAX_BLOCK_TX_RESPONSES_PER_PEER, ")");
+                m_nDeferredBlockWindowRequests = 0;
+                m_nextBlockWindowWarning = now + std::chrono::seconds(30);
+            }
+            return false;
+        }
 
         uint64_t nNonce;
         do

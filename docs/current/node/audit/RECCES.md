@@ -65,6 +65,18 @@ AttemptPeerBestChainRecovery(peer_best)
 | BESTCHAIN notify | `tritium.cpp` BESTCHAIN | `RequestBestChainBranchRecovery` (pnode + result enum) | **Yes** TIP-01/02 |
 | Process internal | `process.cpp` other LIST sites | varies | local |
 
+During initial sync, BESTCHAIN-notification and periodic peer-tip recovery
+wait while the active sync session has accepted a block in the last 30 seconds.
+They resume if progress stalls; the separate 60-second sync-node timeout still
+applies. Missing-transaction and orphan recovery remain available.
+
+Block recovery GETs for the same hash on the same connection are not queued
+again while their response window remains open. A `block response window limit
+reached` warning means the per-peer limit was reached and the reported requests
+were **not queued**; repeated warnings are aggregated, not evidence of disk
+corruption. Check whether the sync height continues to advance and whether the
+peer completes its responses. This limit and the response expiry still apply.
+
 ### Residual recce (open)
 
 1. ~~**BESTCHAIN unthrottled LIST**~~ — closed via `RequestBestChainBranchRecovery` (TIP-01/02).

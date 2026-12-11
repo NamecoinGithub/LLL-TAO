@@ -5648,6 +5648,36 @@ TEST_CASE("Standalone predecessor GETs work before transaction subscription",
         REQUIRE_FALSE(requester.ProcessPacket());
     }
 
+    SECTION("Duplicate block recovery GETs wait for the pending response")
+    {
+        const uint1024_t missing(0x73206);
+        const uint1024_t other(0x73207);
+        REQUIRE(requester.RequestBlockWithTransactions(missing));
+        const auto sent = requester.PACKETS.load();
+        REQUIRE_FALSE(requester.RequestBlockWithTransactions(missing));
+        REQUIRE(requester.PACKETS.load() == sent);
+        REQUIRE(requester.RequestBlockWithTransactions(other));
+
+        serveRequest(Node::ACTION::GET, true);
+        readPacket(responder, requester, Node::RESPONSE::COMPLETED);
+        REQUIRE(requester.ProcessPacket());
+        REQUIRE(requester.RequestBlockWithTransactions(missing));
+    }
+
+    SECTION("A full block response window rejects requests until a response completes")
+    {
+        for(uint64_t n = 1; n <= 64; ++n)
+            REQUIRE(requester.RequestBlockWithTransactions(uint1024_t(n)));
+        const auto sent = requester.PACKETS.load();
+        REQUIRE_FALSE(requester.RequestBlockWithTransactions(uint1024_t(65)));
+        REQUIRE(requester.PACKETS.load() == sent);
+
+        serveRequest(Node::ACTION::GET, true);
+        readPacket(responder, requester, Node::RESPONSE::COMPLETED);
+        REQUIRE(requester.ProcessPacket());
+        REQUIRE(requester.RequestBlockWithTransactions(uint1024_t(65)));
+    }
+
     SECTION("Overlapping block and standalone replies follow GET order")
     {
         TAO::Ledger::TritiumBlock block;
@@ -6301,6 +6331,80 @@ TEST_CASE("BESTCHAIN does not duplicate its peer's block GET",
 
     TAO::Ledger::ChainState::ForgetPeerHeight(&bestPeer);
     bestPeer.fd = -1;
+}
+
+TEST_CASE("Active initial sync defers peer-best branch recovery until progress stalls",
+    "[ledger][process][bestchain][sync]")
+{
+    using Node = LLP::TritiumNode;
+    LedgerGuard env;
+    const uint32_t savedHeight = TAO::Ledger::ChainState::nBestHeight.load();
+    const bool savedSynchronized = Node::fSynchronized.load();
+    const uint64_t savedSession = TAO::Ledger::nSyncSession.load();
+    const uint64_t savedLast = Node::nLastTimeReceived.load();
+    int fds[2] = {-1, -1};
+    Node peer;
+    struct Cleanup
+    {
+        Node& peer;
+        int (&fds)[2];
+        uint32_t height;
+        bool synchronized;
+        uint64_t session;
+        uint64_t last;
+        ~Cleanup()
+        {
+            TAO::Ledger::ChainState::ForgetPeerHeight(&peer);
+            TAO::Ledger::mapLastOrphanRequest.clear();
+            TAO::Ledger::ChainState::nBestHeight.store(height);
+            Node::fSynchronized.store(synchronized);
+            TAO::Ledger::nSyncSession.store(session);
+            Node::nLastTimeReceived.store(last);
+            peer.fd = -1;
+            for(int fd : fds)
+                if(fd >= 0)
+                    close(fd);
+        }
+    } cleanup{peer, fds, savedHeight, savedSynchronized, savedSession, savedLast};
+
+    REQUIRE(socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0);
+    peer.fd = fds[1];
+    peer.events = POLLIN;
+    peer.nCurrentSession = 2;
+    peer.nProtocolVersion = LLP::PROTOCOL_VERSION;
+    peer.nLastPing.store(runtime::unifiedtimestamp());
+    peer.Subscribe(Node::SUBSCRIPTION::BESTCHAIN | Node::SUBSCRIPTION::BESTHEIGHT);
+    TAO::Ledger::ChainState::nBestHeight.store(1000);
+    Node::fSynchronized.store(false);
+    TAO::Ledger::nSyncSession.store(1);
+    Node::nLastTimeReceived.store(runtime::timestamp());
+    TAO::Ledger::mapLastOrphanRequest.clear();
+    peer.Event(LLP::EVENTS::GENERIC, 0);
+
+    const uint1024_t tip(0xBC01000000000160ULL);
+    REQUIRE_FALSE(LLD::Ledger->HasBlock(tip));
+    DataStream payload(SER_NETWORK, LLP::PROTOCOL_VERSION);
+    payload << uint8_t(Node::TYPES::BESTHEIGHT) << uint32_t(5000)
+            << uint8_t(Node::TYPES::BESTCHAIN) << tip;
+    peer.INCOMING.MESSAGE = Node::ACTION::NOTIFY;
+    peer.INCOMING.DATA.assign(payload.begin(), payload.end());
+    const auto sent = peer.PACKETS.load();
+    REQUIRE(peer.ProcessPacket());
+    REQUIRE(peer.hashBestChain == tip);
+    REQUIRE(peer.nCurrentHeight == 5000);
+    REQUIRE_FALSE(config::fShutdown.load());
+    REQUIRE(peer.PACKETS.load() == sent);
+    REQUIRE(TAO::Ledger::mapLastOrphanRequest.empty());
+
+    peer.MakePeerBestRetryDueForTests();
+    peer.Event(LLP::EVENTS::GENERIC, 0);
+    REQUIRE(peer.PACKETS.load() == sent + 1); // The retry reset also refreshes the subscription.
+    REQUIRE(TAO::Ledger::mapLastOrphanRequest.empty());
+
+    Node::nLastTimeReceived.store(runtime::timestamp() - 31);
+    peer.Event(LLP::EVENTS::GENERIC, 0);
+    REQUIRE(TAO::Ledger::mapLastOrphanRequest.count(tip) == 1);
+    REQUIRE(peer.PACKETS.load() > sent + 1);
 }
 #endif
 
