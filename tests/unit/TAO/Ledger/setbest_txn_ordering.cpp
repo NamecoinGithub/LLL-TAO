@@ -31,7 +31,7 @@ ________________________________________________________________________________
  * The TxnCommit return-value tests use inline simulation / ordering-assertion
  * infrastructure so that they compile and run without a live LLD database or
  * full chain state — following the same pattern used in
- * validate_vtx_consistency.cpp and filter_mempool_only_predecessor.cpp.
+ * filter_mempool_only_predecessor.cpp.
  *
  *  4. The MINER and SANITIZE early-return paths return true (intentional
  *     short-circuit, not a failure).

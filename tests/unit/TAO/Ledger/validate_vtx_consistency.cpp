@@ -11,26 +11,15 @@
 
 ____________________________________________________________________________________________*/
 
-/*
- * Focused regression tests for ValidateVtxSigchainConsistency()'s current
- * Connect-aligned predecessor model:
- *   (1) reject malformed self-reference
- *   (2) use in-block mapLast first
- *   (3) otherwise use disk-only ReadLast()
- *   (4) if no disk anchor exists, defer to Connect()
- *
- * Construction-time mempool-only predecessor filtering is covered separately by
- * tests/unit/TAO/Ledger/filter_mempool_only_predecessor.cpp.
- */
-
 #include <LLC/include/random.h>
-
+#include <LLD/include/global.h>
+#include <TAO/Ledger/include/stateless_block_utility.h>
 #include <TAO/Ledger/types/genesis.h>
+#include <TAO/Ledger/types/mempool.h>
 #include <TAO/Ledger/types/transaction.h>
-
+#include <TAO/Ledger/types/tritium.h>
 #include <unit/catch2/catch.hpp>
 
-#include <map>
 #include <vector>
 
 namespace
@@ -48,240 +37,166 @@ namespace
         return tx;
     }
 
-    bool SimulateConsistencyCheck(
-        const std::vector<std::pair<uint512_t, TAO::Ledger::Transaction>>& vtxPairs,
-        const std::map<uint256_t, uint512_t>& mapDiskLast)
+    struct ConsistencyFixture
     {
-        std::map<uint256_t, uint512_t> mapLast;
+        std::vector<uint256_t> anchors;
+        std::vector<uint512_t> diskTransactions;
+        std::vector<uint512_t> poolTransactions;
+        TAO::Ledger::TritiumBlock block;
 
-        for(const auto& entry : vtxPairs)
+        ConsistencyFixture()
         {
-            const uint512_t& txHash = entry.first;
-            const TAO::Ledger::Transaction& tx = entry.second;
-
-            if(tx.IsFirst())
-            {
-                mapLast[tx.hashGenesis] = txHash;
-                continue;
-            }
-
-            if(tx.hashPrevTx == txHash)
-                return false;
-
-            uint512_t hashLast = 0;
-            bool fAnchorFound = false;
-
-            if(mapLast.count(tx.hashGenesis))
-            {
-                hashLast = mapLast.at(tx.hashGenesis);
-                fAnchorFound = true;
-            }
-            else
-            {
-                const auto itDisk = mapDiskLast.find(tx.hashGenesis);
-                if(itDisk != mapDiskLast.end())
-                {
-                    hashLast = itDisk->second;
-                    fAnchorFound = true;
-                }
-                else
-                {
-                    mapLast[tx.hashGenesis] = txHash;
-                    continue;
-                }
-            }
-
-            if(fAnchorFound && tx.hashPrevTx != hashLast)
-                return false;
-
-            mapLast[tx.hashGenesis] = txHash;
+            block.nChannel = 1;
         }
 
-        return true;
+        ~ConsistencyFixture()
+        {
+            for(const auto& hash : poolTransactions)
+                TAO::Ledger::mempool.Remove(hash);
+            for(const auto& hash : diskTransactions)
+                LLD::Ledger->EraseTx(hash);
+            for(const auto& genesis : anchors)
+                LLD::Ledger->EraseLast(genesis);
+        }
+
+        void SetAnchor(const TAO::Ledger::Transaction& tx)
+        {
+            const uint512_t hash = tx.GetHash();
+            diskTransactions.push_back(hash);
+            REQUIRE(LLD::Ledger->WriteTx(hash, tx));
+            anchors.push_back(tx.hashGenesis);
+            REQUIRE(LLD::Ledger->WriteLast(tx.hashGenesis, hash));
+        }
+
+        uint512_t AddToPool(const TAO::Ledger::Transaction& tx, bool fInBlock = true)
+        {
+            const uint512_t hash = tx.GetHash();
+            REQUIRE(TAO::Ledger::mempool.AddUnchecked(tx));
+            poolTransactions.push_back(hash);
+            if(fInBlock)
+                block.vtx.emplace_back(TAO::Ledger::TRANSACTION::TRITIUM, hash);
+            return hash;
+        }
+
+        void AddToDisk(const uint512_t& hash, const TAO::Ledger::Transaction& tx)
+        {
+            diskTransactions.push_back(hash);
+            REQUIRE(LLD::Ledger->WriteTx(hash, tx));
+            block.vtx.emplace_back(TAO::Ledger::TRANSACTION::TRITIUM, hash);
+        }
+    };
+}
+
+TEST_CASE("ValidateVtxSigchainConsistency uses disk and in-block anchors",
+    "[validate_vtx_consistency][ledger]")
+{
+    ConsistencyFixture fixture;
+    const uint256_t genesis = TAO::Ledger::Genesis(LLC::GetRand256(), true);
+    const auto tx0 = MakeTx(genesis, 0);
+    const auto tx1 = MakeTx(genesis, 1, tx0.GetHash());
+    const auto tx2 = MakeTx(genesis, 2, tx1.GetHash());
+
+    SECTION("mempool-only predecessor not in the block is rejected")
+    {
+        fixture.SetAnchor(tx0);
+        fixture.AddToPool(tx1, false);
+        fixture.AddToDisk(tx2.GetHash(), tx2);
+        uint512_t hashPoolLast = 0;
+        REQUIRE(LLD::Ledger->ReadLast(genesis, hashPoolLast, TAO::Ledger::FLAGS::MEMPOOL));
+        REQUIRE(hashPoolLast == tx1.GetHash());
+        REQUIRE_FALSE(TAO::Ledger::ValidateVtxSigchainConsistency(fixture.block));
+    }
+
+    SECTION("disk-confirmed predecessor is accepted")
+    {
+        fixture.SetAnchor(tx0);
+        fixture.AddToPool(tx1);
+        REQUIRE(TAO::Ledger::ValidateVtxSigchainConsistency(fixture.block));
+    }
+
+    SECTION("stale predecessor versus disk anchor is rejected")
+    {
+        fixture.SetAnchor(tx1);
+        fixture.AddToPool(MakeTx(genesis, 2, tx0.GetHash()));
+        REQUIRE_FALSE(TAO::Ledger::ValidateVtxSigchainConsistency(fixture.block));
+    }
+
+    SECTION("in-block predecessor takes priority over disk")
+    {
+        fixture.SetAnchor(tx0);
+        fixture.AddToPool(tx1);
+        fixture.AddToPool(tx2);
+        REQUIRE(TAO::Ledger::ValidateVtxSigchainConsistency(fixture.block));
+    }
+
+    SECTION("stale second in-block transaction is rejected")
+    {
+        fixture.SetAnchor(tx0);
+        fixture.AddToPool(tx1);
+        fixture.AddToPool(MakeTx(genesis, 2, tx0.GetHash()));
+        REQUIRE_FALSE(TAO::Ledger::ValidateVtxSigchainConsistency(fixture.block));
+    }
+
+    SECTION("first transaction sets the in-block anchor")
+    {
+        fixture.SetAnchor(tx2);
+        fixture.AddToPool(tx0);
+        fixture.AddToPool(tx1);
+        REQUIRE(TAO::Ledger::ValidateVtxSigchainConsistency(fixture.block));
+    }
+
+    SECTION("missing disk anchor defers to Connect")
+    {
+        fixture.AddToPool(tx1);
+        fixture.AddToPool(tx2);
+        REQUIRE(TAO::Ledger::ValidateVtxSigchainConsistency(fixture.block));
+    }
+
+    SECTION("a deferred transaction still anchors the next in-block transaction")
+    {
+        fixture.AddToPool(tx1);
+        fixture.AddToPool(MakeTx(genesis, 2, tx0.GetHash()));
+        REQUIRE_FALSE(TAO::Ledger::ValidateVtxSigchainConsistency(fixture.block));
+    }
+
+    SECTION("hash channel also rejects a stale predecessor")
+    {
+        fixture.block.nChannel = 2;
+        fixture.SetAnchor(tx1);
+        fixture.AddToPool(MakeTx(genesis, 2, tx0.GetHash()));
+        REQUIRE_FALSE(TAO::Ledger::ValidateVtxSigchainConsistency(fixture.block));
     }
 }
 
-TEST_CASE("ValidateVtxSigchainConsistency: mempool-only predecessor is rejected by disk/in-block submit checks",
+TEST_CASE("ValidateVtxSigchainConsistency rejects malformed self-reference",
     "[validate_vtx_consistency][ledger]")
 {
+    ConsistencyFixture fixture;
     const uint256_t genesis = TAO::Ledger::Genesis(LLC::GetRand256(), true);
+    const uint512_t hash = LLC::GetRand512();
+    const auto tx = MakeTx(genesis, 1, hash);
 
-    TAO::Ledger::Transaction txSeq0 = MakeTx(genesis, 0);
-    const uint512_t hashSeq0 = txSeq0.GetHash();
-
-    TAO::Ledger::Transaction txSeq1 = MakeTx(genesis, 1, hashSeq0);
-    const uint512_t hashSeq1 = txSeq1.GetHash();
-
-    /* txSeq2 references mempool-only predecessor hashSeq1, but this tx is not
-     * in-block chained from txSeq1 and disk anchor still points to hashSeq0. */
-    TAO::Ledger::Transaction txSeq2 = MakeTx(genesis, 2, hashSeq1);
-    const uint512_t hashSeq2 = txSeq2.GetHash();
-
-    const std::map<uint256_t, uint512_t> diskLast = {{genesis, hashSeq0}};
-    const std::vector<std::pair<uint512_t, TAO::Ledger::Transaction>> vtx = {{hashSeq2, txSeq2}};
-
-    REQUIRE(SimulateConsistencyCheck(vtx, diskLast) == false);
+    /* A synthetic DB key is needed because a real self-hashing tx is infeasible. */
+    fixture.AddToDisk(hash, tx);
+    REQUIRE_FALSE(TAO::Ledger::ValidateVtxSigchainConsistency(fixture.block));
 }
 
-TEST_CASE("ValidateVtxSigchainConsistency: disk-confirmed predecessor is accepted",
+TEST_CASE("ValidateVtxSigchainConsistency keeps cross-genesis anchors independent",
     "[validate_vtx_consistency][ledger]")
 {
-    const uint256_t genesis = TAO::Ledger::Genesis(LLC::GetRand256(), true);
-
-    TAO::Ledger::Transaction txSeq0 = MakeTx(genesis, 0);
-    const uint512_t hashSeq0 = txSeq0.GetHash();
-
-    TAO::Ledger::Transaction txSeq1 = MakeTx(genesis, 1, hashSeq0);
-    const uint512_t hashSeq1 = txSeq1.GetHash();
-
-    const std::map<uint256_t, uint512_t> diskLast = {{genesis, hashSeq0}};
-    const std::vector<std::pair<uint512_t, TAO::Ledger::Transaction>> vtx = {{hashSeq1, txSeq1}};
-
-    REQUIRE(SimulateConsistencyCheck(vtx, diskLast) == true);
-}
-
-TEST_CASE("ValidateVtxSigchainConsistency: stale predecessor versus disk anchor is rejected",
-    "[validate_vtx_consistency][ledger]")
-{
-    const uint256_t genesis = TAO::Ledger::Genesis(LLC::GetRand256(), true);
-
-    TAO::Ledger::Transaction txSeq0 = MakeTx(genesis, 0);
-    const uint512_t hashSeq0 = txSeq0.GetHash();
-
-    TAO::Ledger::Transaction txSeq1 = MakeTx(genesis, 1, hashSeq0);
-    const uint512_t hashSeq1 = txSeq1.GetHash();
-
-    TAO::Ledger::Transaction txSeq2Stale = MakeTx(genesis, 2, hashSeq0);
-    const uint512_t hashSeq2Stale = txSeq2Stale.GetHash();
-
-    const std::map<uint256_t, uint512_t> diskLast = {{genesis, hashSeq1}};
-    const std::vector<std::pair<uint512_t, TAO::Ledger::Transaction>> vtx = {{hashSeq2Stale, txSeq2Stale}};
-
-    REQUIRE(SimulateConsistencyCheck(vtx, diskLast) == false);
-}
-
-TEST_CASE("ValidateVtxSigchainConsistency: in-block same-genesis chain is accepted",
-    "[validate_vtx_consistency][ledger]")
-{
-    const uint256_t genesis = TAO::Ledger::Genesis(LLC::GetRand256(), true);
-
-    TAO::Ledger::Transaction txSeq0 = MakeTx(genesis, 0);
-    const uint512_t hashSeq0 = txSeq0.GetHash();
-
-    TAO::Ledger::Transaction txSeq1 = MakeTx(genesis, 1, hashSeq0);
-    const uint512_t hashSeq1 = txSeq1.GetHash();
-
-    TAO::Ledger::Transaction txSeq2 = MakeTx(genesis, 2, hashSeq1);
-    const uint512_t hashSeq2 = txSeq2.GetHash();
-
-    const std::map<uint256_t, uint512_t> diskLast = {{genesis, hashSeq0}};
-    const std::vector<std::pair<uint512_t, TAO::Ledger::Transaction>> vtx = {
-        {hashSeq1, txSeq1},
-        {hashSeq2, txSeq2}
-    };
-
-    REQUIRE(SimulateConsistencyCheck(vtx, diskLast) == true);
-}
-
-TEST_CASE("ValidateVtxSigchainConsistency: stale second in-block tx is rejected",
-    "[validate_vtx_consistency][ledger]")
-{
-    const uint256_t genesis = TAO::Ledger::Genesis(LLC::GetRand256(), true);
-
-    TAO::Ledger::Transaction txSeq0 = MakeTx(genesis, 0);
-    const uint512_t hashSeq0 = txSeq0.GetHash();
-
-    TAO::Ledger::Transaction txSeq1 = MakeTx(genesis, 1, hashSeq0);
-    const uint512_t hashSeq1 = txSeq1.GetHash();
-
-    TAO::Ledger::Transaction txSeq2Stale = MakeTx(genesis, 2, hashSeq0);
-    const uint512_t hashSeq2Stale = txSeq2Stale.GetHash();
-
-    const std::map<uint256_t, uint512_t> diskLast = {{genesis, hashSeq0}};
-    const std::vector<std::pair<uint512_t, TAO::Ledger::Transaction>> vtx = {
-        {hashSeq1, txSeq1},
-        {hashSeq2Stale, txSeq2Stale}
-    };
-
-    REQUIRE(SimulateConsistencyCheck(vtx, diskLast) == false);
-}
-
-TEST_CASE("ValidateVtxSigchainConsistency: IsFirst skips predecessor check",
-    "[validate_vtx_consistency][ledger]")
-{
-    const uint256_t genesis = TAO::Ledger::Genesis(LLC::GetRand256(), true);
-
-    TAO::Ledger::Transaction txGenesis = MakeTx(genesis, 0);
-    const uint512_t hashGenesisTx = txGenesis.GetHash();
-
-    REQUIRE(txGenesis.IsFirst());
-
-    const std::map<uint256_t, uint512_t> diskLast;
-    const std::vector<std::pair<uint512_t, TAO::Ledger::Transaction>> vtx = {{hashGenesisTx, txGenesis}};
-
-    REQUIRE(SimulateConsistencyCheck(vtx, diskLast) == true);
-}
-
-TEST_CASE("ValidateVtxSigchainConsistency: missing disk anchor defers to Connect",
-    "[validate_vtx_consistency][ledger]")
-{
-    const uint256_t genesis = TAO::Ledger::Genesis(LLC::GetRand256(), true);
-
-    TAO::Ledger::Transaction txSeq1 = MakeTx(genesis, 1, uint512_t(LLC::GetRand512()));
-    const uint512_t hashSeq1 = txSeq1.GetHash();
-
-    const std::map<uint256_t, uint512_t> diskLast;
-    const std::vector<std::pair<uint512_t, TAO::Ledger::Transaction>> vtx = {{hashSeq1, txSeq1}};
-
-    REQUIRE(SimulateConsistencyCheck(vtx, diskLast) == true);
-}
-
-TEST_CASE("ValidateVtxSigchainConsistency: malformed self-reference is rejected",
-    "[validate_vtx_consistency][ledger]")
-{
-    const uint256_t genesis = TAO::Ledger::Genesis(LLC::GetRand256(), true);
-
-    TAO::Ledger::Transaction tx = MakeTx(genesis, 1, uint512_t(0));
-    const uint512_t txHash = tx.GetHash();
-    tx.hashPrevTx = txHash;
-
-    const std::map<uint256_t, uint512_t> diskLast;
-    const std::vector<std::pair<uint512_t, TAO::Ledger::Transaction>> vtx = {{txHash, tx}};
-
-    REQUIRE(SimulateConsistencyCheck(vtx, diskLast) == false);
-}
-
-TEST_CASE("ValidateVtxSigchainConsistency: cross-genesis anchors are independent",
-    "[validate_vtx_consistency][ledger]")
-{
+    ConsistencyFixture fixture;
     const uint256_t genesisA = TAO::Ledger::Genesis(LLC::GetRand256(), true);
     const uint256_t genesisB = TAO::Ledger::Genesis(LLC::GetRand256(), true);
+    const auto txA0 = MakeTx(genesisA, 0);
+    const auto txA1 = MakeTx(genesisA, 1, txA0.GetHash());
+    const auto txB0 = MakeTx(genesisB, 0);
+    const auto txB0Alt = MakeTx(genesisB, 0, 0, 999);
 
-    TAO::Ledger::Transaction txA0 = MakeTx(genesisA, 0);
-    const uint512_t hashA0 = txA0.GetHash();
-    TAO::Ledger::Transaction txA1 = MakeTx(genesisA, 1, hashA0);
-    const uint512_t hashA1 = txA1.GetHash();
+    fixture.SetAnchor(txA0);
+    fixture.SetAnchor(txB0);
+    fixture.AddToPool(txA1);
+    REQUIRE(TAO::Ledger::ValidateVtxSigchainConsistency(fixture.block));
 
-    TAO::Ledger::Transaction txB0 = MakeTx(genesisB, 0);
-    const uint512_t hashB0 = txB0.GetHash();
-    TAO::Ledger::Transaction txB0Alt = MakeTx(genesisB, 0, 0, 999);
-    const uint512_t hashB0Alt = txB0Alt.GetHash();
-    TAO::Ledger::Transaction txB1Stale = MakeTx(genesisB, 1, hashB0Alt);
-    const uint512_t hashB1Stale = txB1Stale.GetHash();
-
-    const std::map<uint256_t, uint512_t> diskLast = {
-        {genesisA, hashA0},
-        {genesisB, hashB0}
-    };
-
-    const std::vector<std::pair<uint512_t, TAO::Ledger::Transaction>> vtxMixed = {
-        {hashA1, txA1},
-        {hashB1Stale, txB1Stale}
-    };
-    REQUIRE(SimulateConsistencyCheck(vtxMixed, diskLast) == false);
-
-    const std::vector<std::pair<uint512_t, TAO::Ledger::Transaction>> vtxAOnly = {
-        {hashA1, txA1}
-    };
-    REQUIRE(SimulateConsistencyCheck(vtxAOnly, diskLast) == true);
+    fixture.AddToPool(MakeTx(genesisB, 1, txB0Alt.GetHash()));
+    REQUIRE_FALSE(TAO::Ledger::ValidateVtxSigchainConsistency(fixture.block));
 }

@@ -24,6 +24,7 @@ ________________________________________________________________________________
 #include <Util/include/runtime.h>
 
 #include <atomic>
+#include <barrier>
 #include <chrono>
 #include <thread>
 #include <vector>
@@ -208,6 +209,7 @@ TEST_CASE("Mining template cache singleflight coalesces same reward", "[tao][led
     std::atomic<int> nJoined{0};
     std::atomic<int> nZeroTokens{0};
     std::atomic<int> nMismatchedRewards{0};
+    std::barrier callersReady(10);
 
     std::vector<std::thread> threads;
     threads.reserve(10);
@@ -217,6 +219,7 @@ TEST_CASE("Mining template cache singleflight coalesces same reward", "[tao][led
         threads.emplace_back([&]() {
             bool fIsOwner = false;
             auto nToken = TAO::Ledger::Testing::BeginOrJoinMiningTemplateInFlight(CHANNEL, hashReward, fIsOwner);
+            callersReady.arrive_and_wait();
             if(nToken == 0)
             {
                 ++nZeroTokens;
@@ -227,14 +230,13 @@ TEST_CASE("Mining template cache singleflight coalesces same reward", "[tao][led
             {
                 ++nOwners;
                 ++nBuilds;
-                std::this_thread::sleep_for(std::chrono::milliseconds(50));
                 TAO::Ledger::Testing::CompleteMiningTemplateInFlight(nToken, CHANNEL, hashReward, 7);
             }
             else
             {
                 uint256_t hashOut = 0;
                 const bool fJoined = TAO::Ledger::Testing::WaitForMiningTemplateInFlight(
-                    CHANNEL, nToken, std::chrono::milliseconds(500), hashOut);
+                    CHANNEL, nToken, std::chrono::seconds(10), hashOut);
                 if(fJoined)
                 {
                     if(hashOut == hashReward)

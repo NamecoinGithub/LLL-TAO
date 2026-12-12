@@ -224,8 +224,8 @@ TEST_CASE("GetPrimeDifficulty 4-byte fractional round-trip", "[prime][roundtrip]
         std::vector<uint8_t> vOffsets;
         TAO::Ledger::GetOffsets(knownPrime, vOffsets);
 
-        /* vOffsets must contain at least the 4 fractional bytes */
-        REQUIRE(vOffsets.size() >= 4);
+        /* A valid encoded cluster has an offset and four fractional bytes. */
+        REQUIRE(vOffsets.size() >= 5);
 
         /* GetPrimeDifficulty must accept the offsets written by GetOffsets */
         double fDiff = TAO::Ledger::GetPrimeDifficulty(knownPrime, vOffsets, true);
@@ -240,7 +240,7 @@ TEST_CASE("GetPrimeDifficulty 4-byte fractional round-trip", "[prime][roundtrip]
         std::vector<uint8_t> vOffsets;
         TAO::Ledger::GetOffsets(knownPrime, vOffsets);
 
-        REQUIRE(vOffsets.size() >= 4);
+        REQUIRE(vOffsets.size() >= 5);
 
         /* Overwrite the last 4 bytes with a value whose high byte is non-zero.
          * With the old buggy std::copy (half-open range stops 1 byte short),
@@ -257,8 +257,8 @@ TEST_CASE("GetPrimeDifficulty 4-byte fractional round-trip", "[prime][roundtrip]
         REQUIRE(fExpectedRemainder > 0.0);
         REQUIRE(fExpectedRemainder < 1.0);
 
-        /* For prime 541 the chain loop runs 0 times, so nClusterSize == 1 */
-        double fFrac = fDiff - 1.0;
+        /* Each encoded offset adds a prime to the initial cluster member. */
+        double fFrac = fDiff - static_cast<double>(1 + vOffsets.size() - 4);
 
         /* Fractional part must match the 4-byte value we wrote */
         REQUIRE(std::abs(fFrac - fExpectedRemainder) < 1e-6);

@@ -33,7 +33,6 @@ ________________________________________________________________________________
  *     receive the same correctness-positive behaviour.
  *
  * These tests use the same "inline simulation" pattern as
- *   tests/unit/TAO/Ledger/validate_vtx_consistency.cpp
  *   tests/unit/TAO/Ledger/create_transaction.cpp
  * so they do not require a running node, LLD database, or mempool
  * instance. They pin down the desired contract before the production
