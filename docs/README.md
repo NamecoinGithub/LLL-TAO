@@ -75,6 +75,7 @@ This directory contains the active Nexus node documentation. Historical notes an
 - [Mining lanes cheat sheet](current/mining/mining-lanes-cheat-sheet.md)
 - [Mining notification diagnostics](current/mining/mining-notification-diagnostics.md)
 - [Mining server troubleshooting](current/troubleshooting/mining-server-issues.md)
+- [Journal replay failure after an interruption](current/troubleshooting/journal-recovery.md)
 - [Node architecture index](current/node/index.md)
 - [NODE audit pack / TIP list (post #690/#691)](current/node/audit/README.md)
 - [Session container architecture](current/node/session-container-architecture.md)

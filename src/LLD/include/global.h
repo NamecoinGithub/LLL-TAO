@@ -95,10 +95,11 @@ namespace LLD
 
     /** TxnRecover
      *
-     *  Check the transactions for recovery.
+     *  Check the transactions for recovery. Return false for incomplete
+     *  journal sets or failed replay and leave their journals intact.
      *
      **/
-    void TxnRecovery();
+    bool TxnRecovery();
 
 
     /** HasOpenTransaction
