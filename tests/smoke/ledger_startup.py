@@ -18,9 +18,9 @@ def set_first_bucket(index, count):
         output.write(count.to_bytes(2, sys.byteorder))
 
 
-def startup(binary, data, expected, message):
+def startup(binary, data, expected, message, extra_args=()):
     child = subprocess.run(
-        [binary, f"-datadir={data}", "-testnet=1", "-regtest=1", "-channelstats=1"],
+        [binary, f"-datadir={data}", "-testnet=1", "-regtest=1", "-channelstats=1", *extra_args],
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60,
     )
     if child.returncode != expected or message not in child.stdout:
@@ -33,7 +33,61 @@ def check(condition, message):
         raise RuntimeError(message)
 
 
+def check_journal_recovery(binary, client=False):
+    with tempfile.TemporaryDirectory(prefix="nexus-journal-recovery-") as directory:
+        data = Path(directory)
+        args = ("-client=1",) if client else ()
+        databases = ("_CONTRACT", "_REGISTER", "_CLIENT", "_API") if client else CONSENSUS
+        startup(binary, data, 0, "loaded best block height=0", args)
+        chain = data / "testnet" / "client" if client else data / "testnet"
+        # A complete journal with no writes, encoded as a CompactSize string.
+        journal = b"\x06commit"
+        for name in databases:
+            (chain / name / "journal.dat").write_bytes(journal)
+
+        startup(binary, data, 0, "loaded best block height=0", args)
+        for name in databases:
+            check((chain / name / "journal.dat").read_bytes() == b"",
+                  f"successful replay did not release the {name} journal")
+
+        # A partial checkpoint set or a journal without a commit is ambiguous.
+        for partial in (journal, b"\x05erase\x01x"):
+            (chain / "_REGISTER" / "journal.dat").write_bytes(partial)
+            startup(binary, data, 1, "incomplete transaction journals; preserving journals", args)
+            for name in databases:
+                expected = partial if name == "_REGISTER" else b""
+                check((chain / name / "journal.dat").read_bytes() == expected,
+                      f"incomplete replay changed the {name} journal")
+
+        for name in databases:
+            (chain / name / "journal.dat").write_bytes(journal)
+
+        # Create, then erase a real key. Restoring the checkpoint files models
+        # interruption after the erase reached disk but before journal release.
+        (chain / "_REGISTER" / "journal.dat").write_bytes(b"\x03key\x01x\x06commit")
+        startup(binary, data, 0, "loaded best block height=0", args)
+        failed_journal = b"\x05erase\x01x\x06commit"
+        (chain / "_REGISTER" / "journal.dat").write_bytes(failed_journal)
+        for name in databases:
+            if name != "_REGISTER":
+                (chain / name / "journal.dat").write_bytes(journal)
+        startup(binary, data, 0, "loaded best block height=0", args)
+        for name in databases:
+            expected = failed_journal if name == "_REGISTER" else journal
+            (chain / name / "journal.dat").write_bytes(expected)
+
+        # Replay must not discard any journals when the erase is repeated.
+        for _ in range(2):
+            startup(binary, data, 1, "Register journal replay failed; preserving journals", args)
+            for name in databases:
+                expected = failed_journal if name == "_REGISTER" else journal
+                check((chain / name / "journal.dat").read_bytes() == expected,
+                      f"failed replay changed the {name} journal")
+
+
 def main(binary):
+    check_journal_recovery(binary)
+    check_journal_recovery(binary, client=True)
     with tempfile.TemporaryDirectory(prefix="nexus-ledger-startup-") as directory:
         data = Path(directory)
         startup(binary, data, 0, "loaded best block height=0")

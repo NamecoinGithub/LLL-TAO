@@ -112,8 +112,7 @@ namespace LLD
                 return debug::error(FUNCTION, "database initialization failed; journals were not replayed");
         }
 
-        TxnRecovery();
-        return true;
+        return TxnRecovery();
     }
 
 
@@ -209,7 +208,7 @@ namespace LLD
 
 
     /* Check the transactions for recovery. */
-    void TxnRecovery()
+    bool TxnRecovery()
     {
         /* Flag to determine if there are any failures. */
         bool fRecovery = true;
@@ -233,26 +232,29 @@ namespace LLD
             if(Logical && !Logical->TxnRecovery())
                 fRecovery = false;
 
+            if(!fRecovery && HasOpenTransaction(TAO::Ledger::FLAGS::BLOCK, INSTANCES::MERKLE))
+                return debug::error(FUNCTION, "incomplete transaction journals; preserving journals and stopping startup");
+
             /* Commit the transactions if journals are recovered. */
             if(fRecovery)
             {
                 debug::log(0, FUNCTION, "all transactions are complete, recovering...");
 
                 /* Commit Contract DB transaction. */
-                if(Contract)
-                    Contract->TxnCommit();
+                if(Contract && !Contract->TxnCommit())
+                    return debug::error(FUNCTION, "Contract journal replay failed; preserving journals and stopping startup");
 
                 /* Commit Register DB transaction. */
-                if(Register)
-                    Register->TxnCommit();
+                if(Register && !Register->TxnCommit())
+                    return debug::error(FUNCTION, "Register journal replay failed; preserving journals and stopping startup");
 
                 /* Commit the Client DB transaction. */
-                if(Client)
-                    Client->TxnCommit();
+                if(Client && !Client->TxnCommit())
+                    return debug::error(FUNCTION, "Client journal replay failed; preserving journals and stopping startup");
 
                 /* Commit the Logical DB transaction. */
-                if(Logical)
-                    Logical->TxnCommit();
+                if(Logical && !Logical->TxnCommit())
+                    return debug::error(FUNCTION, "Logical journal replay failed; preserving journals and stopping startup");
             }
 
             /* Abort all the transactions. */
@@ -282,37 +284,40 @@ namespace LLD
             if(Legacy && !Legacy->TxnRecovery())
                 fRecovery = false;
 
+            if(!fRecovery && HasOpenTransaction(TAO::Ledger::FLAGS::BLOCK, INSTANCES::CONSENSUS))
+                return debug::error(FUNCTION, "incomplete transaction journals; preserving journals and stopping startup");
+
             /* Commit the transactions if journals are recovered. */
             if(fRecovery)
             {
                 debug::log(0, FUNCTION, "all transactions are complete, recovering...");
 
                 /* Commit contract DB transaction. */
-                if(Contract)
-                    Contract->TxnCommit();
+                if(Contract && !Contract->TxnCommit())
+                    return debug::error(FUNCTION, "Contract journal replay failed; preserving journals and stopping startup");
 
                 /* Commit register DB transaction. */
-                if(Register)
-                    Register->TxnCommit();
+                if(Register && !Register->TxnCommit())
+                    return debug::error(FUNCTION, "Register journal replay failed; preserving journals and stopping startup");
 
                 /* Commit ledger DB transaction. */
-                if(Ledger)
-                    Ledger->TxnCommit();
+                if(Ledger && !Ledger->TxnCommit())
+                    return debug::error(FUNCTION, "Ledger journal replay failed; preserving journals and stopping startup");
 
                 /* Commit the trust DB transaction. */
-                if(Trust)
-                    Trust->TxnCommit();
+                if(Trust && !Trust->TxnCommit())
+                    return debug::error(FUNCTION, "Trust journal replay failed; preserving journals and stopping startup");
 
                 /* Commit the legacy DB transaction. */
-                if(Legacy)
-                    Legacy->TxnCommit();
+                if(Legacy && !Legacy->TxnCommit())
+                    return debug::error(FUNCTION, "Legacy journal replay failed; preserving journals and stopping startup");
             }
 
             /* Abort all the transactions. */
             TxnAbort(TAO::Ledger::FLAGS::BLOCK, INSTANCES::CONSENSUS);
         }
 
-
+        return true;
     }
 
 
