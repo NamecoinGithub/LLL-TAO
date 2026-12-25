@@ -54,12 +54,8 @@ need no `llpallowip` entry. Choose the matching lane in the
 
 The historical `0.0.0.0` VPN entries are shown as comments, not as a tested
 allow-all configuration: this branch's filter compares the connecting IPv4
-address, and `0.0.0.0` does not match arbitrary VPN peers. Use the actual
-VPN source address and destination port, as explained in the
-[VPN access reference](docs/reference/nexus.conf.md#llpallowip). VPN behavior
-still needs end-to-end testing. `falcon=1` is retained for transition
-reference; no reader for that flag was found in the current node source, so
-do not treat it as proof that authentication is enabled or working.
+address, and `0.0.0.0` does not match arbitrary VPN peers. `falcon=1` is retained for transition
+reference; It's used for the 1-Time Use Spend Keys, and has been verified to be working using Blockchain data.  Falcon-512 Keys are used.  After Upstream MERGE, Falcon-1024 opens up as a possible option, but only this REPO uses Falcon-1024 currently.
 
 Use the [localhost sample](config/nexus.conf.localhost-mining) or the
 [Windows sample](config/nexus.conf.windows-localhost-mining) for a fuller
